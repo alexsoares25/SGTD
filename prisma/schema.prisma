@@ -1,0 +1,4698 @@
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "library"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ========== ENUMS ==========
+
+enum TipoEmpresa {
+  CLIENTE
+  MINERADORA
+  TERCEIRA
+  PARCEIRO
+}
+
+/// Papéis que um Parceiro (antigo Empresa) pode acumular.
+/// Diferente do campo single-value `tipo`, um parceiro pode ter múltiplos papéis
+/// simultaneamente (ex: CLIENTE + FORNECEDOR). Armazenado como Json array na
+/// tabela Empresa.papeis; ver migração `add_papeis_to_empresa`.
+///
+/// Valores sincronizados com `src/modules/cadastros/parceiros/papeis.ts`.
+///
+/// - CLIENTE           → compra serviços/produtos da Soares (tem orçamento, crédito, nivel, risco)
+/// - EMPRESA_PROPRIA   → filial ou empresa do grupo (ex: Soares Serviços)
+/// - MINERADORA        → cliente-âncora do segmento de mineração
+/// - FORNECEDOR        → fornece insumos/peças à Soares
+/// - TRANSPORTADOR     → presta serviço de transporte
+/// - PRESTADOR_SERVICO → terceiro que presta serviço técnico (mecânica, elétrica)
+/// - PARCEIRO          → acordo comercial (indicações, revenda)
+/// - TERCEIRO          → categoria residual (mantém compat com `tipo=TERCEIRA`)
+enum PapelParceiro {
+  CLIENTE
+  EMPRESA_PROPRIA
+  MINERADORA
+  FORNECEDOR
+  TRANSPORTADOR
+  PRESTADOR_SERVICO
+  PARCEIRO
+  TERCEIRO
+}
+
+enum StatusEmpresa {
+  ATIVA
+  SUSPENSA
+  ENCERRADA
+}
+
+enum TipoVeiculo {
+  CAMINHAO
+  CARRETA
+  SEMI_REBOQUE
+  UTILITARIO
+  LEVE
+  ONIBUS
+  EQUIPAMENTO
+}
+
+enum StatusVeiculo {
+  RASCUNHO
+  OPERACIONAL
+  MANUTENCAO
+  BAIXADO
+  INATIVO
+}
+
+// Enums removidos daqui pois foram redefinidos junto com o modelo Documento mais abaixo para clareza
+// enum TipoDocumento { ... }
+// enum StatusDocumento { ... }
+
+enum StatusOS {
+  ABERTA
+  EM_ANDAMENTO
+  BLOQUEADA
+  CONCLUIDA
+  CANCELADA
+}
+
+enum PapelUsuario {
+  ADMIN
+  TECNICO
+  VISTORIADOR
+  CLIENTE
+  ALUNO
+}
+
+enum CategoriaVariavel {
+  CADASTRO
+  TECNICO
+  FINANCEIRO
+  SISTEMA
+}
+
+enum TipoPneuEnum {
+  RADIAL
+  DIAGONAL
+  OFF_ROAD
+}
+
+enum FotoTipo {
+  DIANTEIRA
+  TRASEIRA
+  LATERAL_DIREITA
+  LATERAL_ESQUERDA
+}
+
+enum StatusFaturamento {
+  AGUARDANDO_EMISSAO
+  EMITIDO
+  PAGO
+  PARCIAL
+  ATRASADO
+  CANCELADO
+}
+
+enum StatusComissao {
+  PENDENTE
+  A_PAGAR
+  PAGO
+  CANCELADO
+}
+
+enum TipoLancamento {
+  RECEITA
+  DESPESA
+  ESTORNO
+}
+
+enum StatusOrcamento {
+  RASCUNHO
+  EM_ANALISE
+  REVISADO
+  ENVIADO
+  APROVADO
+  REJEITADO
+  CANCELADO
+  FATURADO
+}
+
+// ============================================================================
+// FINANCEIRO V2 — três máquinas de estado separadas (expand & migrate).
+// Os enums abaixo COEXISTEM com StatusFaturamento/StatusOrcamento legados.
+// Não remover os antigos. Ver docs/financeiro-v2-migration.md
+// ============================================================================
+
+/// Ciclo comercial do orçamento. Substitui (gradualmente) `StatusOrcamento`.
+/// `FATURADO` deixa de ser estado: faturamento é consequência de APROVADO.
+enum StatusComercial {
+  RASCUNHO
+  EM_ANALISE
+  ENVIADO
+  APROVADO
+  REJEITADO
+  EXPIRADO
+  CANCELADO
+}
+
+/// Ciclo fiscal da Nota Fiscal (emissão / cancelamento / substituição).
+enum StatusFiscal {
+  PENDENTE_EMISSAO
+  EMITIDA
+  CANCELADA
+  SUBSTITUIDA
+}
+
+/// Ciclo financeiro do título / parcela (recebimento).
+/// `VENCIDO` é atualizado por job diário (ver scripts/jobs/marcar-vencidos.ts).
+enum StatusFinanceiro {
+  ABERTO
+  A_VENCER
+  VENCIDO
+  RECEBIDO_PARCIAL
+  RECEBIDO_TOTAL
+  RENEGOCIADO
+  CANCELADO
+}
+
+/// Tipos de anexo de um Faturamento (escalável; substitui slots fixos
+/// `arquivoNotaUrl`/`boletoUrl` que continuam existindo por compatibilidade).
+enum TipoAnexo {
+  NOTA_FISCAL_PDF
+  NOTA_FISCAL_XML
+  BOLETO
+  COMPROVANTE_PAGAMENTO
+  CONTRATO
+  OUTRO
+}
+
+enum TipoPessoa {
+  PF
+  PJ
+}
+
+enum NivelCliente {
+  OURO
+  PRATA
+  BRONZE
+  ESTRATEGICO
+  PROBLEMATICO
+}
+
+enum RiscoFinanceiro {
+  BAIXO
+  MEDIO
+  ALTO
+}
+
+enum StatusCliente {
+  ATIVO
+  INATIVO
+  BLOQUEADO
+}
+
+// ========== MODELOS ==========
+
+model Instituicao {
+  id                      String   @id // fixo: "SOARES-001"
+  razaoSocial             String
+  nomeFantasia            String
+  cnpj                    String
+  inscricaoEstadual       String?
+  endereco                Json // { logradouro, numero, complemento, bairro, cidade, uf, cep }
+  telefone                String
+  email                   String
+  site                    String?
+  banco                   String // Legacy: manter para compatibilidade se necessário
+  agencia                 String // Legacy
+  conta                   String // Legacy
+  pix                     String // Legacy
+  condicaoPagamentoPadrao String
+  slogan                  String
+  posicionamento          String
+  logoUrl                 String
+  manualVersao            String
+  procedimentoVersao      String
+  corPrimaria             String?
+  corSecundaria           String?
+  padraoCodigo            String?
+  /// Carimbo da empresa e assinatura do responsável técnico, para o documento
+  /// emitido: { url, largura, altura } no armazenamento privado (abre só com
+  /// login — nunca em public/, que qualquer um baixa).
+  carimbo                 Json?
+  assinatura              Json?
+  /// Nome e cargo debaixo da assinatura: "ALEX SOARES — TÉC. MANUTENÇÃO AUTOMOTIVA"
+  assinaturaNome          String?
+  /// CPF e registro profissional (CRT/CREA) do responsável técnico: saem no laudo
+  responsavelCpf          String?
+  responsavelRegistro     String?
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  contasBancarias ContaBancaria[] @relation("InstituicaoContas")
+}
+
+model Empresa {
+  id String @id @default(cuid())
+
+  // Identificação
+  nome              String // Antigo razaoSocial
+  razaoSocial       String? // Manter para compatibilidade ou migrar
+  nomeFantasia      String?
+  tipoPessoa        TipoPessoa @default(PJ)
+  cpfCnpj           String?    @unique // Antigo cnpj (agora pode ser CPF também)
+  inscricaoEstadual String?
+  dataFundacao      DateTime?
+
+  /// código da natureza jurídica (tabela do IBGE/Receita, ex.: "2062").
+  /// Entra aqui porque o {Id} dos eventos do eSocial usa o CNPJ completo
+  /// nas naturezas 1015, 1040, 1074 e 1163 e a raiz de 8 nas demais
+  /// (Manual de Orientação do Desenvolvedor v1.16, item 8.3).
+  naturezaJuridica String?
+
+  tipo TipoEmpresa // Legacy single-value. Derivado de `papeis[0]`. Mantido por retrocompatibilidade.
+
+  /// Papéis do parceiro — array. Sempre contém ao menos 1 valor.
+  /// Origem de verdade para a nova UI `/admin/parceiros`. O campo `tipo` é sincronizado
+  /// a partir daqui via hook do service (papeis[0] → tipo).
+  /// Backfill inicial: ["CLIENTE"]|["MINERADORA"]|["TERCEIRO"]|["PARCEIRO"] a partir do `tipo`.
+  papeis Json @default("[\"CLIENTE\"]")
+
+  // Classificação
+  segmento String?
+  nivel    NivelCliente?
+  risco    RiscoFinanceiro?
+  status   StatusCliente    @default(ATIVO)
+  // status original era StatusEmpresa, vamos precisar migrar ou manter os dois sincronizados.
+  // Para evitar quebra imediata, manteremos campos legacy mapeados se necessário, 
+  // VOU MANTER O `status` original como `statusLegacy` se der conflito, 
+  // mas o 'status' novo tem enum diferente. 
+  // MELHOR ABORDAGEM: Alterar o status original é perigoso se tiver código dependendo. 
+  // Vou renomear o status novo para `statusComercial` ou substituir o antigo se o user permitir. 
+  // O user pediu `status StatusCliente`. Vou comentar o antigo e usar o novo, 
+  // mas preciso checar onde StatusEmpresa é usado.
+  // O antigo é: status StatusEmpresa @default(ATIVA)
+
+  // Comercial
+  condicaoPagamento   String?
+  limiteCredito       Float?
+  descontoPadrao      Float?
+  observacoesInternas String?
+
+  // Dados de contato legados (podem ser migrados para ContatoEmpresa)
+  contato String?
+  email   String?
+
+  endereco      Json? // { logradouro, numero, complemento, bairro, cidade, uf, cep }
+  configuracoes Json?
+
+  /// Coordenadas geográficas para exibição em mapa (opcional).
+  /// Preenchidas manualmente ou via geocoding futuro do `endereco`.
+  latitude  Float?
+  longitude Float?
+
+  // Timestamps
+  criadoEm     DateTime @default(now()) // Novo timestamp alias
+  atualizadoEm DateTime @updatedAt // Novo timestamp alias
+  createdAt    DateTime @default(now()) // Manter original
+  updatedAt    DateTime @updatedAt // Manter original
+
+  // Relations
+  contatos ContatoEmpresa[]
+
+  // Existing Relations
+  documentos               Documento[]
+  veiculos                 Veiculo[]
+  ordensServico            OrdemServico[]
+  ordensServicoCliente     OrdemServico[]           @relation("ClienteOS")
+  faturamentos             Faturamento[]
+  orcamentos               Orcamento[]
+  despesas                 Despesa[]
+  usuarios                 Usuario[]
+  documentosInstitucionais DocumentoInstitucional[]
+  planosPneus              PlanoPneus[]
+  planosManutencao         PlanoManutencao[]
+  rotas                    Rota[]
+  execucoesRota            ExecucaoRota[]
+  drivers                  Driver[]
+
+  servicos                Servico[]
+  lancamentos             LancamentoFinanceiro[]
+  periodosFinanceiros     PeriodoFinanceiro[]
+  logsAuditoriaFinanceira LogAuditoriaFinanceira[]
+  checklistsSemanalPneus  ChecklistSemanalPneus[]
+  checklistsMecanicoBus   ChecklistMecanicoBus[]
+  laudosEletroMecanico    LaudoEletroMecanico[]
+  servicosEngenharia      ServicoEngenharia[]
+  programasSst            SstPgr[]
+  pcmsos                  SstPcmso[]
+  ltcats                  SstLtcat[]
+  lips                    SstLip[]
+  ergonomias              SstErgonomia[]
+  pcasSst                 SstPca[]
+  episSst                 SstEpi[]
+  trabalhadoresSst        SstTrabalhador[]
+  eventosEsocialSst       SstEventoEsocial[]
+  financeLancamentos      FinanceLancamento[]
+  epcsSst                 SstEpc[]
+  inspecoesSst            SstInspecao[]
+}
+
+model ContatoEmpresa {
+  id        String  @id @default(cuid())
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id], onDelete: Cascade)
+
+  nome         String
+  cargo        String?
+  departamento String?
+  email        String
+  telefone     String?
+  whatsapp     String?
+  principal    Boolean @default(false)
+
+  criadoEm DateTime @default(now())
+}
+
+model Veiculo {
+  id String @id @default(cuid())
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  tipo TipoVeiculo @default(LEVE)
+
+  marca  String
+  modelo String
+
+  placa String @unique
+  cor   String
+
+  anoFabricacao String
+
+  numeroOcupantes String?
+
+  tag String?
+
+  chassi String @unique
+
+  motor String?
+
+  registro String?
+
+  /// Do documento do veículo (CRLV), para o laudo: "PARTICULAR", "ALCOOL/GASOLINA", "AUTOMATICA"
+  categoria   String?
+  combustivel String?
+  transmissao String?
+  /// Medida da porca da roda ("21 mm"), para a inspeção de pneus
+  porcaRoda   String?
+
+  possuiSemiReboque Boolean @default(false)
+
+  status StatusVeiculo @default(RASCUNHO)
+
+  /// Quilometragem atual do hodômetro (ou horímetro para equipamentos).
+  /// Atualizado a cada laudo/inspeção. Usado para calcular próxima manutenção.
+  kmAtual Float?
+
+  /// Slug do perfil técnico do veículo — referencia VEHICLE_PROFILES em
+  /// `src/modules/documentos/templates/vehicle-profiles.ts`.
+  /// Ex: "leve", "caminhonete", "caminhao", "carreta", "pipa", "onibus", "equipamento".
+  /// Se nulo, é resolvido por fallback via `getProfileForTipoVeiculo(tipo)`.
+  perfilVeiculoSlug String?
+
+  // ════════════════════════════════════════════════════════════════════════
+  // CAMPOS DA ONDA 1.5 — descobertos via engenharia reversa de PDFs reais.
+  // Cobrem variações operacionais entre LEVE / CAMINHÃO 6x2 / EMPILHADEIRA /
+  // TRATOR / RETROESCAVADEIRA / CAVALO+REBOQUE.
+  // ════════════════════════════════════════════════════════════════════════
+
+  /// Sub-tipo refinando o perfil (empilhadeira, trator, retroescavadeira,
+  /// guindaste, bitruck, conjunto). Aciona blocos condicionais específicos
+  /// no template renderizado.
+  subtipo String?
+
+  /// Como o ativo é identificado no laudo: "placa" (rodante), "tag"
+  /// (operação), ou "serie" (equipamento sem placa).
+  identificadorPrincipal String? @default("placa")
+
+  /// Medidor de uso: "km" (rodante) ou "horimetro" (estacionário).
+  /// Determina se reaperto de rodas é expresso em km ou horas.
+  medidorUso String? @default("km")
+
+  /// Número de eixos traseiros (1 = simples, 2 = 6x2/6x4, 3 = 8x4 bitruck).
+  /// Aciona renderização condicional de "pneus_traseiros_2o_eixo" e demais.
+  numeroEixosTraseiros Int? @default(1)
+
+  /// Lastro líquido nos pneus (tratores, retroescavadeiras) — litros (1L≈1kg).
+  /// Aciona bloco "lastro_liquido" quando > 0.
+  lastroLiquidoLitros Float?
+
+  /// Percentual de enchimento do lastro (40% típico em tratores).
+  lastroLiquidoPercentual Int?
+
+  /// Torque da roda motriz (equipamentos têm valor distinto da volante).
+  /// Ex: "530-550 N·m" (trator), "725 N·m" (retroescavadeira).
+  torqueMotriz String?
+
+  /// Torque da roda do volante (direção).
+  /// Ex: "270-330 N·m" (trator), "230 N·m" (retroescavadeira).
+  torqueVolante String?
+
+  /// Empresa responsável pela manutenção — a oficina ou concessionária que
+  /// cuida do veículo, como sai no cronograma dos documentos de 2026 (CAP 002:
+  /// MARCA MOTORS). Em branco, o documento usa o proprietário.
+  oficinaNome        String?
+  oficinaCnpj        String?
+  oficinaEndereco    String?
+  oficinaResponsavel String?
+  oficinaEmail       String?
+  oficinaTelefone    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  pneus Pneu[]
+
+  pressao PressaoRecomendada?
+
+  semiReboque SemiReboque?
+
+  fotos FotoVeiculo[]
+
+  manutencoes ManutencaoVeiculo[]
+
+  // Relations for compatibility (if needed by other modules, kept optional/commented or mapped)
+  // documentos       Documento[]
+  // ordensServico    OrdemServico[]
+  // historico        HistoricoVeiculo[]
+  // links            LinkUpload[]
+  // faturamentos     Faturamento[]
+  // Keeping existing relations to avoid breaking DB if they exist in other parts of schema
+  documentos             Documento[]
+  /// 🆕 Onda 1.5 — Veículo pode aparecer em múltiplos documentos como reboque/unidade adicional.
+  documentosAdicionais   DocumentoVeiculo[]
+  ordensServico          OrdemServico[]
+  historico              HistoricoVeiculo[]
+  links                  LinkUpload[]
+  faturamentos           Faturamento[]
+  planosPneus            PlanoPneus[]
+  planosManutencao       PlanoManutencao[]
+  sessoesRastreamento    SessaoRastreamento[]
+  execucoesRota          ExecucaoRota[]
+  dispositivo            Dispositivo?
+  ativo                  Boolean                 @default(true)
+  checklistsSemanalPneus ChecklistSemanalPneus[]
+  checklistsMecanicoBus  ChecklistMecanicoBus[]
+  laudosEletroMecanico   LaudoEletroMecanico[]
+  revisoes               RevisaoDoVeiculo[]
+}
+
+model FotoVeiculo {
+  id String @id @default(cuid())
+
+  veiculoId String
+  veiculo   Veiculo @relation(fields: [veiculoId], references: [id])
+
+  tipo FotoTipo // Alterado para Enum
+  url  String
+
+  createdAt DateTime @default(now())
+}
+
+model HistoricoVeiculo {
+  id        String   @id @default(cuid())
+  veiculoId String
+  veiculo   Veiculo  @relation(fields: [veiculoId], references: [id])
+  evento    String
+  detalhes  String?
+  createdAt DateTime @default(now())
+}
+
+model Usuario {
+  id    String       @id @default(cuid())
+  nome  String
+  email String       @unique
+  senha String
+  papel PapelUsuario @default(TECNICO)
+  ativo Boolean      @default(true)
+
+  /// Obriga a trocar a senha no próximo acesso. Fica ligado quando o
+  /// administrador redefine a senha de alguém: a senha temporária serve
+  /// para entrar uma vez e nada mais.
+  precisaTrocarSenha Boolean @default(false)
+
+  empresaId String?
+  empresa   Empresa? @relation(fields: [empresaId], references: [id])
+
+  vistoriador          Vistoriador?
+  aluno                Aluno?
+  ordensServico        OrdemServico[]           @relation("solicitante")
+  auditLogs            AuditLog[]
+  sessoesRastreamento  SessaoRastreamento[]
+  ordensExecutadas     OrdemServico[]           @relation("tecnico")
+  servicosEngenharia   ServicoEngenharia[]      @relation("responsavelEngenharia")
+  documentosEngenharia DocumentoEngenharia[]
+  programasSst         SstPgr[]                 @relation("responsavelSst")
+  revisoesPgr          SstPgrRevisao[]          @relation("revisaoPgr")
+  pcmsosSst            SstPcmso[]               @relation("responsavelPcmso")
+  ltcatsSst            SstLtcat[]               @relation("responsavelLtcat")
+  lipsSst              SstLip[]                 @relation("responsavelLip")
+  ergonomiasSst        SstErgonomia[]           @relation("responsavelErgonomia")
+  pcasResponsavelSst   SstPca[]                 @relation("responsavelPca")
+  eventosEsocialSst    SstEventoEsocial[]       @relation("eventosEsocialGerados")
+  logsFinanceiros      LogAuditoriaFinanceira[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Vistoriador {
+  id                String      @id @default(cuid())
+  usuarioId         String      @unique
+  usuario           Usuario     @relation(fields: [usuarioId], references: [id])
+  assinaturaDigital String? // URL ou dados da assinatura
+  credenciais       Json? // Certificações, cursos
+  ativo             Boolean     @default(true)
+  documentos        Documento[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model VariavelGlobal {
+  id        String            @id @default(cuid())
+  categoria CategoriaVariavel
+  codigo    String            @unique // ex: "TP_VEIC_CAMINHAO"
+  nome      String
+  descricao String?
+  valor     Json // Pode ser string, número, objeto ou array
+  opcoes    Json? // Para campos select
+  ordenacao Int               @default(0)
+  ativo     Boolean           @default(true)
+
+  planosPneu PlanoGerenciamentoPneus[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model TipoPneu {
+  id             String       @id @default(cuid())
+  codigo         String       @unique
+  marca          String
+  modelo         String
+  tipo           TipoPneuEnum // RADIAL, DIAGONAL, OFF_ROAD
+  medidas        Json // [{medida: "275/80", aro: 22.5, ...}]
+  especificacoes Json? // Dados técnicos completos
+  ativo          Boolean      @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model PlanoGerenciamentoPneus {
+  id            String         @id @default(cuid())
+  codigo        String         @unique
+  nome          String
+  tipoVeiculoId String
+  tipoVeiculo   VariavelGlobal @relation(fields: [tipoVeiculoId], references: [id])
+  template      Json // Estrutura do documento
+  variaveis     Json? // Mapeamento de variáveis
+  ativo         Boolean        @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ========== MÓDULO DE CONTROLE DOCUMENTAL (SGDT-DOC-001) ==========
+
+enum TipoDocumento {
+  NOR
+  PRC
+  ORC
+  FAT
+  LAU
+  REL
+  CER
+  CTR
+  REG
+  PGP
+}
+
+enum StatusDocumento {
+  RASCUNHO
+  EM_REVISAO
+  APROVADO
+  FINALIZADO
+  OBSOLETO
+}
+
+model Documento {
+  id String @id @default(cuid())
+
+  // 1️⃣ IDENTIFICAÇÃO ÚNICA (Imutável)
+  codigo           String  @unique // LAU-EMS-001
+  tipo             String // LAU, PRC, MAN (Enum no código, string no banco para flexibilidade)
+  setor            String? // EMS, MEC, OPE
+  numeroSequencial Int // 001
+  titulo           String
+
+  // 2️⃣ CONTROLE DE VERSÃO (Aponta para a tabela de revisões)
+  revisaoAtual      Int       @default(0) // 00, 01, 02
+  dataEmissao       DateTime  @default(now()) // Data da primeira emissão
+  dataUltimaRevisao DateTime? // Data da revisão atual
+
+  status StatusDocumento @default(RASCUNHO)
+
+  // 3️⃣ AUTORIA E APROVAÇÃO (Da revisão atual)
+  elaboradoPor String
+  revisadoPor  String?
+  aprovadoPor  String?
+
+  // 4️⃣ INTEGRIDADE
+  hashAtual String? // Hash do PDF atual
+  qrCodeUrl String? // URL para validação pública
+
+  dados       Json? // Dados específicos do documento
+  assinaturas Json? // Assinaturas digitais coletadas
+
+  // OBSOLESCÊNCIA
+  obsoleto          Boolean   @default(false)
+  dataObsolescencia DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // RELACIONAMENTOS
+  revisoes        DocumentoRevisao[]
+  planoPneus      PlanoPneus?
+  planoManutencao PlanoManutencao?
+
+  // Template/Modelo Integration
+  modeloId   String?
+  modelo     ModeloDocumento? @relation(fields: [modeloId], references: [id])
+  templateId String?
+  template   Template?        @relation(fields: [templateId], references: [id])
+
+  // Relações Legacy (Mantidas para compatibilidade)
+  empresaId String?
+  empresa   Empresa? @relation(fields: [empresaId], references: [id])
+  veiculoId String?
+  veiculo   Veiculo? @relation(fields: [veiculoId], references: [id])
+
+  vistoriadorId String?
+  vistoriador   Vistoriador? @relation(fields: [vistoriadorId], references: [id])
+
+  /// 🆕 Onda 1.5 — vínculo N:N para laudos multi-veículo
+  /// (DGT-143 style: cavalo + semi-reboque num único PGP).
+  /// Quando documento.veiculoId existe, ele continua sendo o veículo principal
+  /// (compat retro). DocumentoVeiculo permite adicionar reboques ou unidades extras.
+  veiculosAdicionais DocumentoVeiculo[]
+}
+
+/// 🆕 Onda 1.5 — Associação N:N entre Documento e Veiculo.
+///
+/// Usado para laudos que abrangem múltiplos ativos no mesmo PDF:
+///   - Cavalo mecânico + Semi-reboque (DGT-143 M.BENZ AXOR + SR FACCHINI)
+///   - Caminhão tanque + Carreta-tanque acoplada
+///   - Conjunto de equipamentos numa única inspeção (raro)
+///
+/// O `papel` discrimina a função do veículo no documento — o renderer
+/// usa isso para escolher entre os blocos `pneus_traseiros_2o_eixo`,
+/// `pneus_reboque`, etc.
+model DocumentoVeiculo {
+  id          String    @id @default(cuid())
+  documentoId String
+  documento   Documento @relation(fields: [documentoId], references: [id], onDelete: Cascade)
+  veiculoId   String
+  veiculo     Veiculo   @relation(fields: [veiculoId], references: [id])
+
+  /// Papel do veículo no documento:
+  /// "PRINCIPAL"  — cavalo mecânico, caminhão principal, equipamento principal
+  /// "REBOQUE"    — semi-reboque acoplado
+  /// "CARRETA"    — carreta-tanque (caminhão+carreta)
+  /// "UNIDADE_2"  — 2ª unidade do conjunto (uso raro)
+  papel String @default("REBOQUE")
+
+  /// Ordem de renderização (0 = primeiro). PRINCIPAL geralmente é 0.
+  ordem Int @default(1)
+
+  createdAt DateTime @default(now())
+
+  @@unique([documentoId, veiculoId])
+  @@index([documentoId, ordem])
+}
+
+model DocumentoCodigo {
+  id String @id @default(cuid())
+
+  codigo     String @unique
+  classe     String
+  ano        Int
+  sequencial Int
+
+  origemTipo String?
+  origemId   String?
+
+  createdAt DateTime @default(now())
+
+  @@unique([classe, ano, sequencial])
+  @@index([origemTipo, origemId])
+}
+
+model DocumentoRevisao {
+  id          String    @id @default(cuid())
+  documentoId String
+  documento   Documento @relation(fields: [documentoId], references: [id], onDelete: Cascade)
+
+  // DADOS DA VERSÃO CONGELADA
+  revisao     Int // 00, 01...
+  dataRevisao DateTime @default(now())
+
+  // ARQUIVO FÍSICO
+  arquivoUrl String // URL do PDF gerado nesta revisão
+  hash       String // SHA-256 deste arquivo específico
+
+  // MOTIVAÇÃO
+  motivo String // "Emissão inicial", "Alteração técnica item 4.2"
+
+  // RESPONSÁVEIS DESTA VERSÃO
+  elaboradoPor String
+  aprovadoPor  String?
+
+  criadoEm DateTime @default(now())
+
+  @@unique([documentoId, revisao]) // Garante que não existe Rev.01 duplicada para o mesmo doc
+}
+
+model GovernancaDocumental {
+  id        String @id @default(cuid())
+  empresaId String // Se for multi-tenant, mas o prompt sugere singleton ou por empresa. Vou assumir singleton ou vinculado à empresa "Dona" (Tenant).
+  // O prompt diz "associada à Empresa". Vou adicionar empresaId opcional ou fixo se for sistema unico.
+  // Dado o sistema, parece multi-tenant (Empresa). Vou linkar com Empresa?
+  // O prompt diz "Minha Empresa -> Governança".
+  // Vou adicionar campo empresaId para futura compatibilidade, mas deixar opcional se for global por enquanto, 
+  // ou melhor, seguir O PROMPT e fazer somente o que foi pedido.
+  // O prompt diz: "model GovernancaDocumental { ... }" SEM empresaId explicito no codigo do prompt, 
+  // mas diz "associada à Empresa". 
+  // Vou seguir o CÓDIGO DO PROMPT para evitar erro, mas adicionar empresaId se necessário.
+  // O prompt NÂO tem empresaId no código de exemplo. Vou seguir o exemplo estritamente.
+
+  elaboradoPorCargo String @default("Responsável Técnico")
+  revisadoPorCargo  String @default("Gerente Técnico")
+  aprovadoPorCargo  String @default("Diretor")
+
+  elaboradoPorNome String?
+  revisadoPorNome  String?
+  aprovadoPorNome  String?
+
+  ativo        Boolean  @default(true)
+  criadoEm     DateTime @default(now())
+  atualizadoEm DateTime @updatedAt
+}
+
+model DocumentoInstitucional {
+  id           String   @id @default(cuid())
+  titulo       String
+  descricao    String?
+  categoria    String? // "Normas", "Modelos", "Certificações"
+  arquivoUrl   String
+  arquivoNome  String?
+  tamanho      Int?
+  publicado    Boolean  @default(true)
+  empresaId    String?
+  empresa      Empresa? @relation(fields: [empresaId], references: [id])
+  criadoEm     DateTime @default(now())
+  atualizadoEm DateTime @updatedAt
+}
+
+// Modelo antigo comentado para referência ou exclusão
+// model FotoDocumento { ... } 
+
+model ModeloDocumento {
+  id       String  @id @default(cuid())
+  nome     String
+  tipo     String // PGP, ELETRO, ESTRUTURAL, CHECKLIST, MANUTENCAO, OS, NR13, PTA, FUMACA
+  template Json // Estrutura DocumentTemplate (ver src/modules/documentos/templates/types.ts)
+  campos   Json? // Lista de IDs de campos para busca rápida
+  ativo    Boolean @default(true)
+
+  /// Tipo de veículo Prisma para o qual este modelo é aplicável.
+  /// Null = aplicável a todos. Ex: "CAMINHAO", "ONIBUS", "EQUIPAMENTO".
+  tipoVeiculo String?
+
+  /// Slug do perfil técnico (mais granular que tipoVeiculo).
+  /// Permite múltiplas variantes para o mesmo TipoVeiculo (ex: "pipa" vs "caminhao").
+  /// Referencia VEHICLE_PROFILES em vehicle-profiles.ts.
+  perfilVeiculoSlug String?
+
+  /// Versão semântica do template. Incrementar quebra compat com Documentos antigos.
+  versao String @default("1.0.0")
+
+  /// Descrição curta exibida na UI de seleção de modelo.
+  descricao String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  documentos Documento[]
+
+  @@index([tipo, perfilVeiculoSlug, ativo])
+}
+
+model OrdemServico {
+  id            String   @id @default(cuid())
+  numero        String   @unique
+  empresaId     String
+  empresa       Empresa  @relation(fields: [empresaId], references: [id])
+  veiculoId     String?
+  veiculo       Veiculo? @relation(fields: [veiculoId], references: [id])
+  solicitanteId String?
+  solicitante   Usuario? @relation("solicitante", fields: [solicitanteId], references: [id])
+  descricao     String
+  status        StatusOS @default(ABERTA)
+
+  tecnicoId String?
+  tecnico   Usuario? @relation("tecnico", fields: [tecnicoId], references: [id])
+
+  // -- Faturamento Inteligente --
+  clienteId    String?
+  cliente      Empresa?               @relation("ClienteOS", fields: [clienteId], references: [id])
+  valorReceita Float                  @default(0)
+  data         DateTime               @default(now())
+  kmAtual      Float?
+  custos       Custo[]
+  lancamentos  LancamentoFinanceiro[]
+  osItens      OsItem[]
+  osPecas      OsPeca[]
+  osMaoDeObra  OsMaoDeObra[]
+  // -----------------------------
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+enum TipoCusto {
+  MATERIAL
+  MAO_DE_OBRA
+  TERCEIRO
+}
+
+model Custo {
+  id             String       @id @default(cuid())
+  ordemServicoId String
+  ordemServico   OrdemServico @relation(fields: [ordemServicoId], references: [id], onDelete: Cascade)
+  tipo           TipoCusto    @default(MATERIAL)
+  descricao      String
+  valor          Float
+  createdAt      DateTime     @default(now())
+}
+
+model Certificado {
+  id        String   @id @default(cuid())
+  alunoId   String
+  aluno     Aluno    @relation(fields: [alunoId], references: [id])
+  codigo    String   @unique
+  dados     Json // Conteúdo do certificado
+  qrCode    String? // URL do QR Code
+  validoAte DateTime
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Aluno {
+  id           String        @id @default(cuid())
+  usuarioId    String        @unique
+  usuario      Usuario       @relation(fields: [usuarioId], references: [id])
+  certificados Certificado[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Faturamento {
+  id        String  @id @default(cuid())
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  orcamentoId String?
+  orcamento   Orcamento? @relation(fields: [orcamentoId], references: [id])
+
+  veiculoId String?
+  veiculo   Veiculo? @relation(fields: [veiculoId], references: [id])
+
+  dataEmissao    DateTime?
+  dataVencimento DateTime?
+  periodo        String? // "2026-01" (Opcional se tiver data exata)
+
+  valor     Float // Valor Total Previsto
+  valorPago Float @default(0) // Soma dos pagamentos
+
+  notaFiscal     String? // Número ou URL
+  arquivoNotaUrl String? // Arquivo da Nota Fiscal (PDF/Img)
+  boletoUrl      String? // Arquivo do Boleto (PDF/Img)
+  descricao      String? // Descrição do serviço/fatura
+  servicos       Json? // Detalhamento se não vier do orçamento
+
+  contaBancariaId String?
+  contaBancaria   ContaBancaria? @relation(fields: [contaBancariaId], references: [id])
+
+  status StatusFaturamento @default(AGUARDANDO_EMISSAO)
+
+  codigoDocumento  String? @unique
+  revisaoDocumento Int     @default(0)
+
+  // -- Parcelamento --
+  parcelado          Boolean              @default(false)
+  quantidadeParcelas Int                  @default(1)
+  intervaloParcelas  Int                  @default(30)
+  parcelas           FaturamentoParcela[]
+
+  pagamentos  Pagamento[]
+  comissoes   Comissao[]
+  lancamentos LancamentoFinanceiro[]
+
+  // ---- FINANCEIRO V2 (aditivo, nullable durante transição) ----
+  /// Ciclo da Nota Fiscal (emissão/cancel.); substitui parte de `status`.
+  statusFiscal     StatusFiscal?
+  /// Ciclo financeiro consolidado (agregação das parcelas).
+  statusFinanceiro StatusFinanceiro?
+
+  /// Vínculo formal com a NotaFiscal (1ª classe). Opcional durante migração.
+  notaFiscalRef NotaFiscal? @relation(fields: [notaFiscalId], references: [id])
+  notaFiscalId  String?     @unique
+
+  /// Anexos escaláveis (substitui slots fixos arquivoNotaUrl/boletoUrl).
+  anexos FaturamentoAnexo[]
+
+  schemaVersion Int @default(1)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model FaturamentoParcela {
+  id            String      @id @default(cuid())
+  faturamentoId String
+  faturamento   Faturamento @relation(fields: [faturamentoId], references: [id], onDelete: Cascade)
+
+  numero     Int // 1, 2, 3...
+  valor      Float
+  vencimento DateTime
+  pago       Boolean  @default(false)
+
+  // ---- FINANCEIRO V2 (aditivo) ----
+  /// Status financeiro próprio do título (ABERTO/A_VENCER/VENCIDO/RECEBIDO_*).
+  /// `pago: Boolean` continua sendo escrito em paralelo (dual-write).
+  statusFinanceiro StatusFinanceiro?
+  /// Soma dos pagamentos imputados a esta parcela (acumulativo).
+  valorRecebido    Float             @default(0)
+  /// Data do recebimento total (preenche quando statusFinanceiro=RECEBIDO_TOTAL).
+  dataRecebimento  DateTime?
+  schemaVersion    Int               @default(1)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([faturamentoId])
+}
+
+model Pagamento {
+  id            String      @id @default(cuid())
+  faturamentoId String
+  faturamento   Faturamento @relation(fields: [faturamentoId], references: [id])
+  valor         Float
+  data          DateTime
+  metodo        String // PIX, BOLETO, DINHEIRO, CARTAO
+  comprovante   String? // URL
+  observacao    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Comissao {
+  id              String         @id @default(cuid())
+  faturamentoId   String
+  faturamento     Faturamento    @relation(fields: [faturamentoId], references: [id])
+  colaboradorNome String // Nome do colaborador (ou relação se necessário)
+  valor           Float
+  porcentagem     Float
+  status          StatusComissao @default(PENDENTE)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model AuditLog {
+  id         String  @id @default(cuid())
+  entidade   String
+  entidadeId String
+  acao       String
+  detalhes   String?
+  usuarioId  String
+  usuario    Usuario @relation(fields: [usuarioId], references: [id])
+
+  antes  Json? // Snapshot antes
+  depois Json? // Snapshot depois
+
+  createdAt DateTime @default(now())
+}
+
+model Orcamento {
+  id        String  @id @default(cuid())
+  numero    String  @unique // ex: "001/2026"
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  status       StatusOrcamento @default(RASCUNHO)
+  dataEmissao  DateTime        @default(now())
+  validade     DateTime?
+  prazoEntrega String? // ex: "5 dias úteis"
+
+  // Financeiro Consolidado
+  valorBruto    Float @default(0) // Soma dos itens sem desconto
+  valorDesconto Float @default(0) // Desconto global ou soma dos itens
+  valorTotal    Float @default(0) // Valor final a pagar
+
+  numeroOrdem String? // Número do Pedido/Ordem do Cliente
+
+  observacoes         String? // Observações gerais do orçamento
+  observacoesInternas String? // Notas internas da equipe
+
+  // Condições de Pagamento
+  formaPagamento    String? // Ex: "Depósito Bancário", "PIX", "Boleto"
+  condicaoPagamento String? // Ex: "À vista", "30/60/90 dias"
+  prazoVencimento   String? // Ex: "21 dias após faturamento"
+
+  // Controle de Faturamento
+  faturado Boolean @default(false)
+
+  contaBancariaId String?
+  contaBancaria   ContaBancaria? @relation(fields: [contaBancariaId], references: [id])
+
+  // 1️⃣ PADRÃO DE NUMERAÇÃO RÍGIDO ISO 9001
+  numeroSequencial Int? // Sequencial anual (ex: 9). Opcional durante migração, depois obrigatório.
+  anoReferencia    Int? // Ex: 2026. Opcional durante migração.
+  revisao          Int  @default(0) // 0, 1, 2...
+
+  // Campo computado/formatado para busca rápida: "ORÇ-2026-0009"
+  numeroFormatado String? @unique
+
+  // 6️⃣ INTEGRIDADE
+  hash String? // SHA-256 do conteúdo atual
+
+  // Relacionamentos existente
+  itens              OrcamentoItem[]
+  faturamentos       Faturamento[]
+  historico          OrcamentoHistorico[]
+  revisoes           OrcamentoRevisao[]
+  servicosEngenharia ServicoEngenharia[]
+  lancamentos        LancamentoFinanceiro[]
+
+  // ---- FINANCEIRO V2 (aditivo, nullable durante transição) ----
+  // Status comercial puro — sem FATURADO. Ver enum StatusComercial.
+  statusComercial StatusComercial?
+  // Versão do schema desta linha; permite scripts de backfill idempotentes.
+  schemaVersion   Int              @default(1)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Índice para garantir unicidade do sequencial por ano
+  @@unique([anoReferencia, numeroSequencial])
+}
+
+model OrcamentoRevisao {
+  id          String    @id @default(cuid())
+  orcamentoId String
+  orcamento   Orcamento @relation(fields: [orcamentoId], references: [id], onDelete: Cascade)
+
+  revisao  Int // O número da revisão armazenada (ex: 0, 1)
+  snapshot String // Cópia completa dos dados (JSON Stringified para evitar problemas de tipo)
+  hash     String? // Hash do snapshot garantindo imutabilidade
+
+  criadoPor String? // ID ou Nome do usuário
+  criadoEm  DateTime @default(now())
+  motivo    String? // "Erro de digitação", "Alteração de escopo"
+
+  @@unique([orcamentoId, revisao])
+}
+
+model OrcamentoHistorico {
+  id          String    @id @default(cuid())
+  orcamentoId String
+  orcamento   Orcamento @relation(fields: [orcamentoId], references: [id], onDelete: Cascade)
+  acao        String
+  usuario     String
+  createdAt   DateTime  @default(now())
+}
+
+model OrcamentoItem {
+  id          String    @id @default(cuid())
+  orcamentoId String
+  orcamento   Orcamento @relation(fields: [orcamentoId], references: [id], onDelete: Cascade)
+
+  ordem      Int // 1, 2, 3...
+  descricao  String // Nome do serviço/produto
+  observacao String? // Detalhes específicos do item (ex: Placa)
+
+  quantidade    Float @default(1)
+  valorUnitario Float @default(0)
+  desconto      Float @default(0) // Desconto específico deste item
+  subtotal      Float @default(0) // (qtd * unit) - desconto
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model LinkUpload {
+  id               String   @id @default(cuid())
+  token            String   @unique
+  veiculoId        String
+  veiculo          Veiculo  @relation(fields: [veiculoId], references: [id])
+  tipo             String
+  expiraEm         DateTime
+  camposRequeridos Json?
+  usado            Boolean  @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Despesa {
+  id             String        @id @default(cuid())
+  descricao      String
+  categoria      String // Ex: "Aluguel", "Energia", "Pessoal", "Material"
+  fornecedor     String?
+  valor          Float
+  dataVencimento DateTime
+  dataPagamento  DateTime?
+  status         StatusDespesa @default(PENDENTE)
+  comprovante    String? // URL
+  observacao     String?
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+enum StatusDespesa {
+  PENDENTE
+  PAGO
+  ATRASADO
+  CANCELADO
+}
+
+// ========== FINANCEIRO / CONFIGURAÇÕES ==========
+
+model Banco {
+  id     String          @id @default(cuid())
+  codigo String          @unique // 001, 033, 077
+  nome   String
+  logo   String?
+  contas ContaBancaria[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ContaBancaria {
+  id        String @id @default(cuid())
+  descricao String // Ex: "Conta Principal Inter"
+  bancoId   String
+  banco     Banco  @relation(fields: [bancoId], references: [id])
+
+  agencia String
+  conta   String
+  tipo    String // CORRENTE, POUPANCA
+  titular String
+  cnpj    String? // Se diferente da empresa
+
+  chavePix     String?
+  tipoChavePix String? // CPF, CNPJ, EMAIL, ALEATORIA
+
+  ativa  Boolean @default(true)
+  padrao Boolean @default(false) // Se é a conta principal para recebimento
+
+  // Relacionamento com Instituição (Dona do sistema)
+  instituicaoId String?
+  instituicao   Instituicao? @relation("InstituicaoContas", fields: [instituicaoId], references: [id])
+
+  // Relacionamento com Orçamentos/Faturas para histórico (qual conta foi usada)
+  faturamentos Faturamento[]
+  orcamentos   Orcamento[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ConfiguracaoSistema {
+  id               String  @id @default(cuid())
+  nomeEmpresa      String // O nome que sai nos laudos
+  cnpj             String
+  enderecoCompleto String
+  contatoPrincipal String
+  emailComercial   String
+  site             String?
+
+  logoUrl     String? // Logo oficial
+  corPrimaria String? // #1F2F46
+
+  termosOrcamento String? // Texto padrão de termos
+  termosLaudo     String? // Texto padrão de disclaimer
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Template {
+  id             String   @id @default(uuid())
+  tipoDocumento  String // PGP, LAUDO, CHECKLIST
+  categoria      String // VEICULO, EQUIPAMENTO
+  tipoVeiculo    String?
+  marca          String?
+  modelo         String?
+  variante       String?
+  descricao      String
+  nomeArquivo    String
+  caminhoArquivo String   @unique
+  versao         String   @default("1.0.0")
+  ativo          Boolean  @default(true)
+  criadoEm       DateTime @default(now())
+  atualizadoEm   DateTime @updatedAt
+
+  // Relations
+  documentos Documento[]
+
+  @@index([tipoDocumento])
+  @@index([marca])
+  @@index([modelo])
+}
+
+// ==========================================
+// NOVOS MODELOS - MÓDULO VEÍCULOS
+// ==========================================
+
+// ==========================================
+// NOVOS MODELOS - MÓDULO VEÍCULOS
+// ==========================================
+
+model Pneu {
+  id String @id @default(cuid())
+
+  veiculoId String
+  veiculo   Veiculo @relation(fields: [veiculoId], references: [id], onDelete: Cascade)
+
+  posicao PneuPosicao
+
+  marca  String
+  modelo String
+
+  medida String // Ex: "265/65R17" (formato original do fabricante)
+
+  torqueMin Int?
+  torqueMax Int?
+
+  dot String? // Código DOT de fabricação (ex: "2024" = semana 20 de 2024)
+
+  // ═══════════════════════════════════════════════════════════════════
+  // FICHA TÉCNICA INDIVIDUAL DO PNEU — Especificação Completa
+  // Mapeamento direto das abas PNEU 1, PNEU D-D, etc. do Excel HTM-092
+  // ═══════════════════════════════════════════════════════════════════
+
+  /// Dimensões desdobradas da medida (parse de "265/65R17")
+  larguraMm       Int? // Largura da seção em mm (ex: 265)
+  perfil          Int? // Relação altura/largura em % (ex: 65)
+  aro             String? // Diâmetro do aro (ex: "R17", "R22.5")
+  diametroTotalMm Float? // Diâmetro total montado em mm (ex: 775)
+
+  /// Capacidade de carga
+  indicePeso      String? // Índice de carga (ex: "112S", "152/148")
+  cargaSimplesKg  Float? // Capacidade rodado simples em kg (ex: 1120)
+  cargaGeminadoKg Float? // Capacidade rodado duplo em kg (caminhão)
+
+  /// Velocidade
+  indiceVelocidade String? // Símbolo de velocidade (ex: "S", "T", "H")
+  velocidadeMaxKmh Int? // Velocidade máxima em km/h (ex: 180)
+
+  /// Características construtivas
+  runFlat        Boolean @default(false) // Tecnologia run-flat
+  formato        String? // "TUBELESS" ou "TUBE TYPE"
+  pesoKg         Float? // Peso unitário em kg (ex: 15.5)
+  extraLoad      Boolean @default(false) // Reforçado (XL)
+  protetorBordas Boolean @default(false) // Protetor de bordas laterais (RFB/FP)
+  sidewall       String? // Tipo de parede lateral: "BSW" (black), "OWL" (white)
+  tipoTerreno    String? // AT (All-Terrain), HT (Highway), MT (Mud), ST (Street)
+  desenho        String? // Nome comercial do desenho (ex: "DUELER AT 693 III")
+
+  /// Posição recomendada pelo fabricante
+  posicaoRecomendada String? // "TODOS OS EIXOS", "TRAÇÃO", "DIRECIONAL", "REBOQUE"
+
+  /// Homologação e garantia
+  registroInmetro String? // Número de registro no INMETRO
+  garantiaAnos    Int? // Garantia em anos
+  garantiaMeses   Int? // Garantia em meses (alternativa)
+  garantiaKm      Float? // Garantia em km
+
+  /// Dados técnicos de desgaste
+  sulcoOriginalMm Float? // Profundidade original do sulco de fábrica (ex: 10.0)
+  sulcoMinLegalMm Float  @default(1.6) // Mínimo legal (1.6mm conforme legislação)
+
+  /// Pressão recomendada (específica deste pneu)
+  pressaoRecomendadaPsi Float? // Pressão em PSI
+  pressaoRecomendadaKgf Float? // Pressão em kgf/cm²
+
+  /// Leituras atuais (última inspeção)
+  sulcoInternoMm  Float? // Sulco interno atual em mm
+  sulcoCentralMm  Float? // Sulco central atual em mm
+  sulcoExternoMm  Float? // Sulco externo atual em mm
+  pressaoAtualPsi Float? // Pressão atual medida em PSI
+  estado          String? // BOM, REGULAR, RUIM, SUBSTITUIR
+
+  /// Foto do pneu (URL Supabase Storage)
+  fotoUrl String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+}
+
+enum PneuPosicao {
+  // Eixo dianteiro (universal)
+  DIANTEIRO_DIREITO
+  DIANTEIRO_ESQUERDO
+
+  // Eixo traseiro simples (LEVE, EMPILHADEIRA) — mantidos para retrocompat.
+  TRASEIRO_DIREITO
+  TRASEIRO_ESQUERDO
+
+  // Eixo traseiro 1 (caminhão 4x2 + 6x2/6x4 + carreta) — rodado duplo
+  T1_DIREITO_INTERNO
+  T1_DIREITO_EXTERNO
+  T1_ESQUERDO_INTERNO
+  T1_ESQUERDO_EXTERNO
+
+  // Eixo traseiro 2 (caminhão 6x2/6x4 bitruck + carreta)
+  T2_DIREITO_INTERNO
+  T2_DIREITO_EXTERNO
+  T2_ESQUERDO_INTERNO
+  T2_ESQUERDO_EXTERNO
+
+  // Eixo traseiro 3 (carreta de 3 eixos)
+  T3_DIREITO
+  T3_ESQUERDO
+
+  // Reboque acoplado (SR FACCHINI tipo DGT-143 — caminhão+reboque)
+  REBOQUE_DIREITO
+  REBOQUE_ESQUERDO
+  REBOQUE_T1_DIREITO_INTERNO
+  REBOQUE_T1_DIREITO_EXTERNO
+  REBOQUE_T1_ESQUERDO_INTERNO
+  REBOQUE_T1_ESQUERDO_EXTERNO
+
+  ESTEPE
+}
+
+model PressaoRecomendada {
+  id String @id @default(cuid())
+
+  veiculoId String  @unique
+  veiculo   Veiculo @relation(fields: [veiculoId], references: [id], onDelete: Cascade)
+
+  dianteiroSemCarga String
+  dianteiroComCarga String
+
+  traseiroSemCarga String
+  traseiroComCarga String
+
+  estepe String?
+}
+
+model SemiReboque {
+  id String @id @default(cuid())
+
+  veiculoId String  @unique
+  veiculo   Veiculo @relation(fields: [veiculoId], references: [id], onDelete: Cascade)
+
+  marca  String
+  modelo String
+
+  placa String
+
+  cor String
+
+  anoFabricacao String
+
+  numeroOcupantes String?
+
+  tag String?
+
+  registro String?
+
+  createdAt DateTime @default(now())
+}
+
+model ManutencaoVeiculo {
+  id String @id @default(cuid())
+
+  veiculoId String
+  veiculo   Veiculo @relation(fields: [veiculoId], references: [id], onDelete: Cascade)
+
+  alinhamento Boolean
+
+  intervaloKm Int
+
+  intervaloMeses Int
+
+  ultimaRevisao DateTime?
+
+  proximaRevisao DateTime?
+
+  createdAt DateTime @default(now())
+}
+
+// ==========================================
+// M�DULO PLANO DE GERENCIAMENTO DE PNEUS
+// ==========================================
+
+model PlanoPneus {
+  id String @id @default(cuid())
+
+  // Vincula��o ao Documento SGDT
+  documentoId String    @unique
+  documento   Documento @relation(fields: [documentoId], references: [id], onDelete: Cascade)
+
+  // Vincula��o ao Ve�culo e Empresa
+  veiculoId String
+  veiculo   Veiculo @relation(fields: [veiculoId], references: [id])
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  // Press�es Recomendadas
+  pressaoDianteiraVazia     String
+  pressaoDianteiraCarregada String
+  pressaoTraseiraVazia      String
+  pressaoTraseiraCarregada  String
+  pressaoEstepe             String
+
+  // Observações Gerais
+  observacoes String?
+
+  /// Respostas da inspeção e da revisão semanal (folhas de checklist do pacote):
+  /// { respostas: { recapeado, ... }, semanal: [{ status, obs }], descricaoServico, observacoesServico }
+  inspecao Json?
+
+  // Itens de Pneus
+  itens PlanoPneusItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model PlanoPneusItem {
+  id String @id @default(cuid())
+
+  planoId String
+  plano   PlanoPneus @relation(fields: [planoId], references: [id], onDelete: Cascade)
+
+  posicao String // DIANTEIRO_ESQUERDO, DIANTEIRO_DIREITO, TRASEIRO_ESQUERDO, etc.
+  marca   String
+  modelo  String
+  medida  String
+  dot     String?
+  torque  String?
+
+  // ═══════════════════════════════════════════════════════════════════
+  // FICHA TÉCNICA — Snapshot no momento do plano (copiado do Pneu)
+  // ═══════════════════════════════════════════════════════════════════
+  larguraMm             Int?
+  perfil                Int?
+  aro                   String?
+  diametroTotalMm       Float?
+  indicePeso            String?
+  cargaSimplesKg        Float?
+  cargaGeminadoKg       Float?
+  indiceVelocidade      String?
+  velocidadeMaxKmh      Int?
+  runFlat               Boolean @default(false)
+  formato               String?
+  pesoKg                Float?
+  extraLoad             Boolean @default(false)
+  protetorBordas        Boolean @default(false)
+  sidewall              String?
+  tipoTerreno           String?
+  desenho               String?
+  posicaoRecomendada    String?
+  registroInmetro       String?
+  garantiaAnos          Int?
+  sulcoOriginalMm       Float?
+  sulcoMinLegalMm       Float   @default(1.6)
+  pressaoRecomendadaPsi Float?
+  pressaoRecomendadaKgf Float?
+
+  // ═══════════════════════════════════════════════════════════════════
+  // DADOS DE INSPEÇÃO — Leituras no momento da verificação
+  // ═══════════════════════════════════════════════════════════════════
+  sulcoInterno      Float? // Sulco interno mm
+  sulcoCentral      Float? // Sulco central mm
+  sulcoExterno      Float? // Sulco externo mm
+  pressaoVerificada String? // Pressão medida (formato livre)
+  estado            String? // BOM, REGULAR, RUIM, SUBSTITUIR
+  observacao        String?
+
+  // Status TWI calculado (persistido para histórico)
+  twiPercentual Float? // (1.6 / menorSulco) * 100
+  twiStatus     String? // OK, ATENCAO, SUBSTITUIR
+
+  // Foto do pneu na inspeção
+  fotoUrl String?
+
+  createdAt DateTime @default(now())
+}
+
+// ==========================================
+// MÓDULO PLANO DE MANUTENÇÃO DIGITAL (AIS)
+// ==========================================
+
+model PlanoManutencao {
+  id String @id @default(cuid())
+
+  // Vinculação ao Documento SGDT
+  documentoId String    @unique
+  documento   Documento @relation(fields: [documentoId], references: [id], onDelete: Cascade)
+
+  // Vinculação ao Veículo e Empresa
+  veiculoId String
+  veiculo   Veiculo @relation(fields: [veiculoId], references: [id])
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  // Conteúdo Narrativo
+  introducao       String?
+  objetivo         String?
+  inspecoesVisuais String?
+  avaliacaoRiscos  String?
+  recomendacoes    String?
+  observacoes      String?
+
+  // Dados de Quilometragem e Datas
+  kmAtual          Int
+  kmUltimaManut    Int?
+  proximaRevisao   Int
+  intervaloKm      Int       @default(10000)
+  intervaloMeses   Int       @default(6)
+  dataUltimaManut  DateTime?
+  dataProximaManut DateTime?
+
+  // Horímetro — exclusivo para maquinário (tratores, pás, escavadeiras)
+  isMaquinario         Boolean @default(false)
+  horimetro            Float? // Horímetro atual (horas)
+  horimetroUltimaManut Float? // Horímetro na última manutenção
+  horimetroProxima     Float? // Horímetro previsto para próxima manutenção
+  intervaloHoras       Int? // Intervalo em horas entre manutenções
+
+  // Fotos do veículo (URLs das imagens)
+  fotos Json @default("[]") // Array de URLs das fotos do veículo
+
+  // Laudo Conclusivo
+  localLaudo        String  @default("BARRO ALTO")
+  laudoPlenas       Boolean @default(true)
+  laudoInspecionado Boolean @default(true)
+  laudoApto         Boolean @default(true)
+  laudoNaoApto      Boolean @default(false)
+
+  // Inspeção de Segurança
+  dataInspecao DateTime?
+  liberado     Boolean   @default(true)
+
+  // Relações
+  itens         PlanoManutencaoItem[]
+  cronograma    CronogramaRevisao[]
+  inspecaoItens InspecaoSegurancaItem[]
+  anexos        PlanoAnexo[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model PlanoManutencaoItem {
+  id      String          @id @default(cuid())
+  planoId String
+  plano   PlanoManutencao @relation(fields: [planoId], references: [id], onDelete: Cascade)
+
+  item     String // Nome do item (ex: Nível de Óleo)
+  objetivo String // Objetivo da verificação
+  exemplo  String // Padrão/Exemplo (ex: Entre marcas MIN e MAX)
+
+  ordem Int @default(0)
+
+  createdAt DateTime @default(now())
+}
+
+model InspecaoSegurancaItem {
+  id         String          @id @default(cuid())
+  planoId    String
+  plano      PlanoManutencao @relation(fields: [planoId], references: [id], onDelete: Cascade)
+  secao      String // MOTOR, INFERIOR, INTERNA, DOCUMENTOS, SEGURANÇA, MECÂNICA, DOCUMENTAÇÃO
+  componente String
+  descricao  String
+  critico    Boolean         @default(false)
+  status     String          @default("OK") // OK, NC, NA, COM
+  comentario String? // Comentário/observação quando status=COM ou NC
+  ordem      Int             @default(0)
+
+  @@index([planoId])
+}
+
+// ==========================================
+// MÓDULO DE RASTREAMENTO VEICULAR (GPS)
+// ==========================================
+
+model Rota {
+  id        String  @id @default(cuid())
+  nome      String // Ex: "Rota BH-Contagem"
+  descricao String?
+
+  // Caminho planejado (GeoJSON ou array de coordenadas)
+  // [ [lat, lng], [lat, lng], ... ]
+  coordenadas Json
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  sessoes SessaoRastreamento[]
+
+  ativa     Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  versoes   RotaVersao[]
+  execucoes ExecucaoRota[]
+}
+
+model RotaVersao {
+  id              String   @id @default(cuid())
+  rotaId          String
+  rota            Rota     @relation(fields: [rotaId], references: [id], onDelete: Cascade)
+  versao          Int
+  geoJson         Json
+  distanciaMetros Float
+  createdAt       DateTime @default(now())
+
+  @@unique([rotaId, versao])
+}
+
+model ExecucaoRota {
+  id        String  @id @default(uuid())
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+  veiculoId String
+  veiculo   Veiculo @relation(fields: [veiculoId], references: [id])
+  rotaId    String
+  rota      Rota    @relation(fields: [rotaId], references: [id])
+  frota     String?
+  status    String  @default("EM_ANDAMENTO") // EM_ANDAMENTO, CONCLUIDO, CANCELADO
+
+  kmInicial Float
+  kmFinal   Float?
+
+  inicio DateTime  @default(now())
+  fim    DateTime?
+
+  ativa     Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  driverId String?
+  driver   Driver? @relation(fields: [driverId], references: [id])
+
+  localizacoes Localizacao[]
+  eventos      Evento[]
+
+  @@index([empresaId])
+  @@index([ativa])
+}
+
+model Localizacao {
+  id                   String   @id @default(uuid())
+  execucaoId           String
+  lat                  Float
+  lng                  Float
+  velocidade           Float?
+  heading              Float?
+  precisao             Float?
+  timestampDispositivo DateTime @default(now())
+  createdAt            DateTime @default(now())
+
+  execucao ExecucaoRota @relation(fields: [execucaoId], references: [id])
+
+  @@index([execucaoId])
+  @@index([createdAt])
+}
+
+model Dispositivo {
+  id              String    @id @default(cuid())
+  nome            String
+  veiculoId       String    @unique
+  veiculo         Veiculo   @relation(fields: [veiculoId], references: [id])
+  ativo           Boolean   @default(true)
+  ultimoHeartbeat DateTime?
+  createdAt       DateTime  @default(now())
+}
+
+model Evento {
+  id         String       @id @default(cuid())
+  execucaoId String
+  execucao   ExecucaoRota @relation(fields: [execucaoId], references: [id])
+  tipo       String // DEVIATION, SPEEDING, STOP_ANOMALY, etc.
+  descricao  String
+  lat        Float?
+  lng        Float?
+  createdAt  DateTime     @default(now())
+
+  @@index([execucaoId])
+}
+
+model Driver {
+  id          String         @id @default(cuid())
+  nome        String
+  empresaId   String
+  empresa     Empresa        @relation(fields: [empresaId], references: [id])
+  fingerprint Json? // Comportamental condução
+  score       Float          @default(100)
+  execucoes   ExecucaoRota[]
+  createdAt   DateTime       @default(now())
+}
+
+model SessaoRastreamento {
+  id String @id @default(cuid())
+
+  veiculoId String
+  veiculo   Veiculo @relation(fields: [veiculoId], references: [id])
+
+  rotaId String?
+  rota   Rota?   @relation(fields: [rotaId], references: [id])
+
+  motoristaId String
+  motorista   Usuario @relation(fields: [motoristaId], references: [id])
+
+  kmInicial Float
+  kmFinal   Float?
+
+  inicio DateTime  @default(now())
+  fim    DateTime?
+
+  // Histórico de posições reais capturadas
+  // [ {lat, lng, ts, speed, heading}, ... ]
+  historicoGps Json?
+
+  status StatusRastreamento @default(EM_ANDAMENTO)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+enum StatusRastreamento {
+  EM_ANDAMENTO
+  CONCLUIDA
+  CANCELADA
+}
+
+model Servico {
+  id    String  @id @default(cuid())
+  nome  String
+  valor Decimal @db.Decimal(12, 2)
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  lancamentos LancamentoFinanceiro[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model LancamentoFinanceiro {
+  id String @id @default(cuid())
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  servicoId String?
+  servico   Servico? @relation(fields: [servicoId], references: [id])
+
+  orcamentoId String?
+  orcamento   Orcamento? @relation(fields: [orcamentoId], references: [id])
+
+  faturamentoId String?
+  faturamento   Faturamento? @relation(fields: [faturamentoId], references: [id])
+
+  ordemServicoId String?
+  ordemServico   OrdemServico? @relation(fields: [ordemServicoId], references: [id])
+
+  clienteId String? // Referência opcional caso queira separar o cliente do tenant (empresaId)
+
+  origemId   String?
+  origemTipo String?
+
+  tipo      TipoLancamento
+  descricao String
+  valor     Decimal        @db.Decimal(12, 2)
+  data      DateTime
+  categoria String?
+
+  criadoEm    DateTime @default(now())
+  criadoPorId String?
+
+  @@index([empresaId])
+  @@index([servicoId])
+  @@index([orcamentoId])
+  @@index([faturamentoId])
+  @@index([data])
+}
+
+model ContaReceber {
+  id              String    @id @default(uuid())
+  cliente         String
+  valor           Float
+  parcela         String
+  vencimento      DateTime
+  status          String
+  dataRecebimento DateTime?
+}
+
+model Caixa {
+  id           String   @id @default(uuid())
+  tipo         String
+  valor        Float
+  data         DateTime @default(now())
+  referenciaId String?
+}
+
+// ========== GOVERNANÇA E AUDITORIA (ISO 9001) ==========
+
+model PeriodoFinanceiro {
+  id         String    @id @default(cuid())
+  empresaId  String
+  empresa    Empresa   @relation(fields: [empresaId], references: [id])
+  mes        Int
+  ano        Int
+  fechado    Boolean   @default(false)
+  fechadoEm  DateTime?
+  fechadoPor String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([empresaId, mes, ano])
+}
+
+model LogAuditoriaFinanceira {
+  id        String  @id @default(cuid())
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  entidade     String // LancamentoFinanceiro, Faturamento, etc
+  entidadeId   String
+  acao         String // CREATE, UPDATE, DELETE, ESTORNO
+  dadosAntigos Json?
+  dadosNovos   Json?
+
+  usuarioId String
+  usuario   Usuario @relation(fields: [usuarioId], references: [id])
+
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([entidade, entidadeId])
+}
+
+// ========== MÓDULO MANUTENÇÃO ÔNIBUS ==========
+
+// Sheet 7-9: Checklist Semanal de Pneus
+model ChecklistSemanalPneus {
+  id               String                      @id @default(cuid())
+  veiculoId        String
+  veiculo          Veiculo                     @relation(fields: [veiculoId], references: [id], onDelete: Cascade)
+  empresaId        String
+  empresa          Empresa                     @relation(fields: [empresaId], references: [id])
+  data             DateTime                    @default(now())
+  km               Float
+  revisao          Int
+  codigoDocumento  String?                     @unique
+  revisaoDocumento Int                         @default(0)
+  itens            ChecklistSemanalPneusItem[]
+  createdAt        DateTime                    @default(now())
+  updatedAt        DateTime                    @updatedAt
+
+  @@index([veiculoId])
+  @@index([empresaId])
+}
+
+model ChecklistSemanalPneusItem {
+  id          String                @id @default(cuid())
+  checklistId String
+  checklist   ChecklistSemanalPneus @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  item        String
+  status      String                @default("Verificado")
+  servico     String?
+  observacao  String?
+}
+
+// Sheet 11: Cronograma de Revisões (extensão do PlanoManutencao)
+model CronogramaRevisao {
+  id           String          @id @default(cuid())
+  planoId      String
+  plano        PlanoManutencao @relation(fields: [planoId], references: [id], onDelete: Cascade)
+  grupo        String
+  item         String
+  revisao      Int
+  status       String          @default("PENDENTE")
+  kmPrevisto   Float?
+  dataPrevista DateTime?
+
+  /// Histórico de execuções anteriores. Cada entrada: { km: number, status: string, data?: string }
+  /// Ex: [{ km: 9644, status: "S" }, { km: 19777, status: "S" }, ...]
+  execucoes Json @default("[]")
+
+  createdAt DateTime @default(now())
+
+  @@index([planoId])
+}
+
+/// Anexos do plano de manutenção (notas fiscais, certificados, fotos adicionais)
+model PlanoAnexo {
+  id      String          @id @default(cuid())
+  planoId String
+  plano   PlanoManutencao @relation(fields: [planoId], references: [id], onDelete: Cascade)
+
+  tipo     String // NOTA_FISCAL, CERTIFICADO_TECNICO, FOTO, OUTRO
+  nome     String // Nome do arquivo ou descrição
+  url      String // URL do arquivo (S3/Supabase Storage)
+  tamanho  Int? // Tamanho em bytes
+  mimeType String? // application/pdf, image/jpeg, etc.
+
+  createdAt DateTime @default(now())
+
+  @@index([planoId])
+}
+
+// Sheet 12-14: Itens de OS (tarefas, peças, mão de obra)
+model OsItem {
+  id     String       @id @default(cuid())
+  osId   String
+  os     OrdemServico @relation(fields: [osId], references: [id], onDelete: Cascade)
+  sn     Int
+  tarefa String
+  km     Float?
+  tipo   String
+  nota   String?
+
+  @@index([osId])
+}
+
+model OsPeca {
+  id         String       @id @default(cuid())
+  osId       String
+  os         OrdemServico @relation(fields: [osId], references: [id], onDelete: Cascade)
+  sn         Int
+  nome       String
+  quantidade Float
+  custoTotal Float
+  nota       String?
+
+  @@index([osId])
+}
+
+model OsMaoDeObra {
+  id             String       @id @default(cuid())
+  osId           String
+  os             OrdemServico @relation(fields: [osId], references: [id], onDelete: Cascade)
+  sn             Int
+  nome           String
+  codigoTrabalho String?
+  custo          Float
+  nota           String?
+
+  @@index([osId])
+}
+
+// Sheet 15: Checklist Mecânico Mensal de Ônibus
+model ChecklistMecanicoBus {
+  id               String                  @id @default(cuid())
+  veiculoId        String
+  veiculo          Veiculo                 @relation(fields: [veiculoId], references: [id], onDelete: Cascade)
+  empresaId        String
+  empresa          Empresa                 @relation(fields: [empresaId], references: [id])
+  data             DateTime                @default(now())
+  km               Float
+  vistoriador      String
+  tipoInspecao     String                  @default("MENSAL")
+  codigoDocumento  String?                 @unique
+  revisaoDocumento Int                     @default(0)
+  itens            ChecklistMecanicoItem[]
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+
+  @@index([veiculoId])
+  @@index([empresaId])
+}
+
+model ChecklistMecanicoItem {
+  id          String               @id @default(cuid())
+  checklistId String
+  checklist   ChecklistMecanicoBus @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  ref         String
+  secao       String
+  componente  String
+  status      String               @default("NA")
+  observacao  String?
+
+  @@index([checklistId])
+}
+
+// Sheet 16: Laudo Eletro-Mecânico
+model LaudoEletroMecanico {
+  id               String            @id @default(cuid())
+  veiculoId        String
+  veiculo          Veiculo           @relation(fields: [veiculoId], references: [id], onDelete: Cascade)
+  empresaId        String
+  empresa          Empresa           @relation(fields: [empresaId], references: [id])
+  data             DateTime          @default(now())
+  km               Float
+  vistoriador      String
+  codigoDocumento  String?           @unique
+  revisaoDocumento Int               @default(0)
+  fotoDianteira    String?
+  fotoTraseira     String?
+  fotoLateralDir   String?
+  fotoLateralEsq   String?
+  parecer          String?
+  itens            LaudoEletroItem[]
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  @@index([veiculoId])
+  @@index([empresaId])
+}
+
+model LaudoEletroItem {
+  id         String              @id @default(cuid())
+  laudoId    String
+  laudo      LaudoEletroMecanico @relation(fields: [laudoId], references: [id], onDelete: Cascade)
+  numero     Int
+  sistema    String
+  subItem    String?
+  status     String              @default("NA")
+  observacao String?
+
+  @@index([laudoId])
+}
+
+// ============================================================================
+// FINANCEIRO V2 — entidades 1ª classe (NotaFiscal, FaturamentoAnexo)
+// Aditivo. Não substitui as colunas `notaFiscal`/`arquivoNotaUrl`/`boletoUrl`
+// do Faturamento durante a transição (dual-write).
+// ============================================================================
+
+/// Nota Fiscal emitida — entidade 1ª classe (substitui o campo string
+/// `Faturamento.notaFiscal` ao longo da transição).
+model NotaFiscal {
+  id String @id @default(cuid())
+
+  numero      String
+  serie       String       @default("1")
+  modelo      String       @default("NFS-e") // NFS-e | NF-e | NFC-e
+  chaveAcesso String?      @unique // 44 dígitos NF-e
+  cfop        String?
+  dataEmissao DateTime
+  valorTotal  Float
+  status      StatusFiscal @default(PENDENTE_EMISSAO)
+
+  xmlUrl       String?
+  pdfUrl       String?
+  motivoCancel String?
+  canceladaEm  DateTime?
+
+  faturamento Faturamento? // back-relation (1:1 via Faturamento.notaFiscalId)
+
+  financeLancamentoId String?            @unique
+  financeLancamento   FinanceLancamento? @relation("LancamentoNota", fields: [financeLancamentoId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([numero, serie])
+}
+
+/// Anexo escalável de um Faturamento (NF, boleto, comprovante de pagamento, etc.).
+model FaturamentoAnexo {
+  id            String      @id @default(cuid())
+  faturamentoId String
+  faturamento   Faturamento @relation(fields: [faturamentoId], references: [id], onDelete: Cascade)
+
+  tipo         TipoAnexo
+  url          String
+  nomeOriginal String?
+  tamanhoBytes Int?
+  versao       Int       @default(1)
+
+  /// Vínculos opcionais para rastrear contexto do anexo
+  pagamentoId  String?
+  notaFiscalId String?
+
+  uploadedById String?
+  createdAt    DateTime @default(now())
+
+  @@index([faturamentoId, tipo])
+}
+
+// ============================================================================
+// PLANOS DE AÇÃO — não-conformidades e correções com prazo + responsável.
+// Inspirado em ISO 9001 (8.7 Não-conformidade / 10.2 Não-conformidade e ação corretiva).
+// Categorias e prioridades vêm dos slugs de CategoriaItem (action-plan-*).
+// ============================================================================
+
+enum StatusPlanoAcao {
+  ABERTO
+  EM_ANDAMENTO
+  EM_VERIFICACAO
+  CONCLUIDO
+  CANCELADO
+}
+
+model PlanoAcao {
+  id     String @id @default(cuid())
+  /// Numeração sequencial — formatada como "PA-000123" via helper.
+  numero Int    @default(autoincrement())
+
+  titulo    String
+  descricao String?
+
+  /// Origem da não-conformidade. Todos opcionais — plano pode ser avulso.
+  documentoId String?
+  empresaId   String?
+  veiculoId   String?
+
+  /// Slugs de CategoriaItem dentro dos grupos:
+  ///  - prioridadeSlug ∈ "action-plan-priorities" (baixa|media|alta|critica)
+  ///  - categoriaSlug  ∈ "action-plan-categories" (seguranca|qualidade|...)
+  prioridadeSlug String  @default("media")
+  categoriaSlug  String?
+
+  status StatusPlanoAcao @default(ABERTO)
+
+  /// Responsável pela execução.
+  responsavelId String?
+
+  /// Datas do ciclo de vida.
+  prazo       DateTime?
+  iniciadoEm  DateTime?
+  concluidoEm DateTime?
+
+  /// Evidência de fechamento (texto livre + link para anexo).
+  evidenciaTexto String?
+  evidenciaUrl   String?
+
+  createdAt   DateTime @default(now())
+  createdById String?
+  updatedAt   DateTime @updatedAt
+
+  @@index([status, prazo])
+  @@index([prioridadeSlug, status])
+  @@index([documentoId])
+  @@index([empresaId])
+  @@index([responsavelId])
+  @@map("planos_acao")
+}
+
+// ============================================================================
+// CATEGORIAS DINÂMICAS — substituem enums hardcoded para domínios extensíveis.
+// Uso típico: prioridades de plano de ação, locais de inspeção, tipos de EPI,
+// setores, categorias de não-conformidade. Slugs são IMUTÁVEIS (referenciados
+// em código); labels são editáveis via UI.
+// ============================================================================
+
+/// Mestre da hierarquia de categorias.
+/// Cada grupo agrega itens semanticamente relacionados (ex: "prioridades").
+model CategoriaGrupo {
+  id String @id @default(cuid())
+
+  /// Slug imutável usado no código (ex: "action-plan-priorities").
+  /// NUNCA renomear depois do release — outros módulos referenciam isto.
+  slug      String  @unique
+  /// Label humana, editável via UI (ex: "Prioridades de Plano de Ação").
+  nome      String
+  /// Descrição opcional mostrada na UI admin.
+  descricao String?
+
+  /// Marca grupos criados pelo sistema (seed). UI deve impedir delete/alterações
+  /// estruturais (slug). Itens internos podem ser editados normalmente.
+  isSystem Boolean @default(false)
+  ativo    Boolean @default(true)
+  ordem    Int     @default(0)
+
+  itens CategoriaItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ativo, ordem])
+  @@map("categoria_grupos")
+}
+
+/// Item folha de um CategoriaGrupo.
+model CategoriaItem {
+  id      String         @id @default(cuid())
+  grupoId String
+  grupo   CategoriaGrupo @relation(fields: [grupoId], references: [id], onDelete: Cascade)
+
+  /// Slug estável dentro do grupo (ex: "alta", "media"). Único por grupo.
+  slug      String
+  nome      String
+  descricao String?
+
+  /// Cor visual — pode ser hex (#FF0000) ou semântico (info|success|warning|error).
+  cor   String?
+  /// Nome canônico de ícone do registry (IconName em src/lib/icons.ts).
+  icone String?
+
+  /// Código no ERP externo para mapeamento de importação.
+  codigoExterno String?
+
+  ativo Boolean @default(true)
+  ordem Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([grupoId, slug])
+  @@index([grupoId, ativo, ordem])
+  @@map("categoria_itens")
+}
+
+// ============================================================================
+// FINANCEIRO V3 — LEDGER & DRE (Arquitetura de Alta Precisão)
+// ============================================================================
+
+enum FinanceTipo {
+  RECEITA
+  DESPESA
+}
+
+enum FinanceStatus {
+  PENDENTE
+  PAGO
+  CANCELADO
+}
+
+enum DreGrupo {
+  RECEITA_BRUTA
+  DEDUCAO
+  CUSTO_OPERACIONAL
+  DESPESA_OPERACIONAL
+  OUTRA_RECEITA
+  OUTRA_DESPESA
+  IMPOSTO
+}
+
+enum OrigemTipo {
+  NOTA_FISCAL
+  DESPESA_AVULSA
+  MANUAL
+}
+
+model FinanceLancamento {
+  id        String  @id @default(cuid())
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  descricao String
+  valor     Decimal       @db.Decimal(12, 2) // Sinalizado: + Receita, - Despesa
+  tipo      FinanceTipo
+  status    FinanceStatus @default(PENDENTE)
+
+  // Timeline de três datas para auditoria completa (UTC)
+  dataCompetencia DateTime // Para DRE (Regime de Competência)
+  dataVencimento  DateTime // Para Fluxo de Caixa (Previsto)
+  dataPagamento   DateTime? // Para Fluxo de Caixa (Realizado)
+
+  categoriaId String
+  categoria   FinanceCategoria @relation(fields: [categoriaId], references: [id])
+
+  contaId String
+  conta   FinanceConta @relation(fields: [contaId], references: [id])
+
+  // Rastreabilidade Obrigatória & Idempotência
+  origemId   String // ID externo ou cuid() para manual
+  origemTipo OrigemTipo
+
+  notaFiscal NotaFiscal? @relation("LancamentoNota")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([origemId, origemTipo]) // Garantia contra duplicidade
+  @@index([empresaId, status, dataPagamento])
+  @@index([empresaId, dataCompetencia])
+  @@index([empresaId, tipo, categoriaId])
+  @@map("finance_lancamentos")
+}
+
+model FinanceCategoria {
+  id          String              @id @default(cuid())
+  nome        String
+  tipo        FinanceTipo
+  dreGrupo    DreGrupo
+  ordem       Int                 @default(0)
+  ativo       Boolean             @default(true)
+  lancamentos FinanceLancamento[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("finance_categorias")
+}
+
+model FinanceConta {
+  id          String              @id @default(cuid())
+  nome        String
+  saldoCache  Decimal             @default(0) @db.Decimal(12, 2)
+  ativo       Boolean             @default(true)
+  lancamentos FinanceLancamento[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("finance_contas")
+}
+
+/// Cada tentativa de entrar no sistema. Serve para travar quem erra a senha
+/// seguidas vezes (força bruta): 5 erros em 15 minutos bloqueiam o e-mail por
+/// 15 minutos. Fica no banco, e não na memória, porque cada instância do
+/// servidor tem a sua memória.
+model TentativaDeLogin {
+  id        String   @id @default(cuid())
+  email     String
+  sucesso   Boolean
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+}
+
+/// Revisão feita num veículo — o histórico que o cronograma mostra em verde
+/// nas primeiras colunas. Fica no veículo, e não no plano: cada plano novo
+/// sabe qual foi a revisão anterior, de qualquer plano ou planilha.
+model RevisaoDoVeiculo {
+  id        String    @id @default(cuid())
+  veiculoId String
+  veiculo   Veiculo   @relation(fields: [veiculoId], references: [id], onDelete: Cascade)
+  /// Leitura do hodômetro (km) ou do horímetro (h) na revisão.
+  leitura   Float?
+  data      DateTime?
+  /// A letra de cada item: { "Óleo e Filtro de Óleo do Motor": "S", ... }
+  status    Json      @default("{}")
+  /// De onde veio: "planilha: <arquivo>", "plano SGDT-DC-MAN-2026-012", "lançada à mão".
+  origem    String
+  createdAt DateTime  @default(now())
+
+  @@index([veiculoId])
+}
+
+// ============================================================================
+// QUALIDADE E MONITORAMENTO DO SISTEMA
+// Verificações diárias, execuções, resultados e incidentes (falhas) com o
+// ciclo de correção e reteste. Só tabelas novas: nada aqui altera as
+// existentes. Quem iniciou/registrou é guardado como id + nome (retrato do
+// momento), sem chave estrangeira para Usuario: o histórico de qualidade não
+// pode sumir nem mudar se a conta for desativada ou renomeada.
+// Ver docs/qualidade/README.md.
+// ============================================================================
+
+enum QualidadeGravidade {
+  CRITICA
+  ALTA
+  MEDIA
+  BAIXA
+}
+
+/// Resultado de uma verificação. ERRO = a própria verificação não conseguiu
+/// rodar (exceção, tempo esgotado) — nunca conta como aprovado.
+enum QualidadeResultadoTipo {
+  APROVADO
+  REPROVADO
+  PENDENTE
+  NAO_APLICAVEL
+  ERRO
+}
+
+/// O que a verificação mede — o painel separa as três leituras.
+enum QualidadeDimensao {
+  DISPONIBILIDADE
+  TESTES
+  INTEGRIDADE
+}
+
+/// AUTOMATICA roda no servidor; MANUAL é registrada por uma pessoa;
+/// EXTERNA chega da integração contínua (GitHub Actions).
+enum QualidadeTipoVerificacao {
+  AUTOMATICA
+  MANUAL
+  EXTERNA
+}
+
+enum QualidadeStatusExecucao {
+  EM_EXECUCAO
+  CONCLUIDA
+  INTERROMPIDA
+}
+
+enum QualidadeOrigemExecucao {
+  AGENDADA
+  MANUAL
+  CI
+}
+
+enum QualidadeStatusIncidente {
+  ABERTO
+  EM_ANALISE
+  EM_CORRECAO
+  AGUARDANDO_RETESTE
+  ENCERRADO
+  CANCELADO
+}
+
+enum QualidadePrioridade {
+  P1
+  P2
+  P3
+  P4
+}
+
+/// Uma verificação do plano. O código da verificação automática está em
+/// src/modules/qualidade/verificacoes; a linha guarda a configuração que o
+/// administrador pode mudar (ativa, crítica, gravidade, tempo limite).
+model QualidadeVerificacao {
+  id        String                   @id @default(cuid())
+  codigo    String                   @unique
+  nome      String
+  descricao String?
+  modulo    String
+  dimensao  QualidadeDimensao
+  tipo      QualidadeTipoVerificacao @default(AUTOMATICA)
+
+  /// Crítica: enquanto não estiver aprovada, o sistema não é dado como aprovado.
+  critica            Boolean            @default(false)
+  gravidade          QualidadeGravidade @default(MEDIA)
+  ativa              Boolean            @default(true)
+  /// false = a funcionalidade não existe neste sistema (fica registrada assim).
+  aplicavel          Boolean            @default(true)
+  motivoNaoAplicavel String?
+
+  timeoutMs    Int  @default(10000)
+  /// Tentativas para verificações que só leem (falha de rede passageira).
+  tentativas   Int  @default(1)
+  /// MANUAL: por quantos dias um registro manual vale.
+  validadeDias Int?
+  ordem        Int  @default(0)
+
+  itensDePlano QualidadePlanoItem[]
+  resultados   QualidadeResultado[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ativa, ordem])
+  @@map("qualidade_verificacoes")
+}
+
+model QualidadePlano {
+  id          String  @id @default(cuid())
+  codigo      String  @unique
+  nome        String
+  descricao   String?
+  ativo       Boolean @default(true)
+  /// Texto para quem lê: "diário às 06:00 (Vercel Cron)".
+  agendamento String?
+
+  itens     QualidadePlanoItem[]
+  execucoes QualidadeExecucao[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("qualidade_planos")
+}
+
+model QualidadePlanoItem {
+  id            String               @id @default(cuid())
+  planoId       String
+  plano         QualidadePlano       @relation(fields: [planoId], references: [id], onDelete: Cascade)
+  verificacaoId String
+  verificacao   QualidadeVerificacao @relation(fields: [verificacaoId], references: [id], onDelete: Cascade)
+  ordem         Int                  @default(0)
+
+  @@unique([planoId, verificacaoId])
+  @@map("qualidade_plano_itens")
+}
+
+model QualidadeExecucao {
+  id     String @id @default(cuid())
+  /// "EX-000123" na tela.
+  numero Int    @unique @default(autoincrement())
+
+  planoId String
+  plano   QualidadePlano @relation(fields: [planoId], references: [id])
+
+  status    QualidadeStatusExecucao @default(EM_EXECUCAO)
+  /// Preenchido ao concluir: APROVADO, REPROVADO ou PENDENTE.
+  resultado QualidadeResultadoTipo?
+  origem    QualidadeOrigemExecucao
+
+  ambiente        String
+  /// Commit testado, quando a plataforma informa.
+  versao          String?
+  /// Quem disparou: "vercel-cron", "github-actions", "usuario".
+  agente          String
+  iniciadaPorId   String?
+  iniciadaPorNome String?
+
+  iniciadaEm  DateTime  @default(now())
+  concluidaEm DateTime?
+  duracaoMs   Int?
+
+  total                Int @default(0)
+  aprovados            Int @default(0)
+  reprovados           Int @default(0)
+  pendentes            Int @default(0)
+  naoAplicaveis        Int @default(0)
+  erros                Int @default(0)
+  criticasNaoAprovadas Int @default(0)
+
+  resumo          String?
+  /// Link para os registros completos (ex.: execução no GitHub Actions).
+  referenciaLog   String?
+  alertaEnviadoEm DateTime?
+
+  resultados QualidadeResultado[]
+
+  @@index([iniciadaEm])
+  @@index([planoId, iniciadaEm])
+  @@index([status])
+  @@map("qualidade_execucoes")
+}
+
+/// Resultado de uma verificação numa execução. Código, nome, módulo,
+/// gravidade e criticidade são copiados: o histórico continua legível mesmo
+/// que a configuração da verificação mude depois.
+model QualidadeResultado {
+  id         String            @id @default(cuid())
+  execucaoId String
+  execucao   QualidadeExecucao @relation(fields: [execucaoId], references: [id], onDelete: Cascade)
+
+  verificacaoId String?
+  verificacao   QualidadeVerificacao? @relation(fields: [verificacaoId], references: [id], onDelete: SetNull)
+
+  codigo    String
+  nome      String
+  modulo    String
+  dimensao  QualidadeDimensao
+  critica   Boolean
+  gravidade QualidadeGravidade
+
+  resultado QualidadeResultadoTipo
+  mensagem  String?
+  esperado  String?
+  obtido    String?
+  /// Evidência já higienizada (sem senha, token ou dado pessoal).
+  evidencia Json?
+
+  duracaoMs  Int?
+  tentativas Int      @default(1)
+  iniciadoEm DateTime @default(now())
+
+  incidenteId String?
+  incidente   QualidadeIncidente? @relation(fields: [incidenteId], references: [id], onDelete: SetNull)
+
+  @@index([execucaoId])
+  @@index([codigo, iniciadoEm])
+  @@index([modulo, resultado])
+  @@map("qualidade_resultados")
+}
+
+/// Falha registrada — automaticamente pela verificação ou por uma pessoa.
+model QualidadeIncidente {
+  id     String @id @default(cuid())
+  /// "INC-000123" na tela.
+  numero Int    @unique @default(autoincrement())
+
+  titulo   String
+  modulo   String
+  ambiente String
+  versao   String?
+
+  operacao      String?
+  esperado      String?
+  obtido        String?
+  mensagemErro  String?
+  evidencias    String?
+  referenciaLog String?
+
+  gravidade  QualidadeGravidade
+  impacto    String?
+  prioridade QualidadePrioridade
+  status     QualidadeStatusIncidente @default(ABERTO)
+
+  causaRaiz           String?
+  /// false = a causa registrada ainda é hipótese (o relatório separa as duas).
+  causaRaizConfirmada Boolean   @default(false)
+  responsavelId       String?
+  responsavelNome     String?
+  prazo               DateTime?
+  acaoCorretiva       String?
+  acaoPreventiva      String?
+
+  resultadoReteste  QualidadeResultadoTipo?
+  retesteEm         DateTime?
+  retesteExecucaoId String?
+  retesteDescricao  String?
+
+  /// Exigida para encerrar falha crítica.
+  evidenciaCorrecao String?
+  validadoPorId     String?
+  validadoPorNome   String?
+  validadoEm        DateTime?
+  encerradoEm       DateTime?
+
+  /// "AUTOMATICA" ou "MANUAL".
+  origem            String
+  verificacaoCodigo String?
+  /// Identidade da falha para não abrir duplicado: módulo + operação + erro normalizado.
+  impressaoDigital  String
+
+  ocorrencias          Int      @default(1)
+  primeiraOcorrenciaEm DateTime @default(now())
+  ultimaOcorrenciaEm   DateTime @default(now())
+  /// Quantas vezes voltou depois de encerrada (falha recorrente).
+  reaberturas          Int      @default(0)
+
+  registradoPorId   String?
+  registradoPorNome String?
+
+  ocorrenciasLista QualidadeOcorrencia[]
+  historico        QualidadeIncidenteHistorico[]
+  resultados       QualidadeResultado[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, gravidade])
+  @@index([modulo, status])
+  @@index([impressaoDigital, status])
+  @@index([createdAt])
+  @@map("qualidade_incidentes")
+}
+
+/// Cada vez que a falha aconteceu, com a evidência daquela vez. Juntar
+/// duplicados num incidente não apaga nenhuma ocorrência.
+model QualidadeOcorrencia {
+  id          String             @id @default(cuid())
+  incidenteId String
+  incidente   QualidadeIncidente @relation(fields: [incidenteId], references: [id], onDelete: Cascade)
+
+  ocorridaEm        DateTime @default(now())
+  origem            String
+  execucaoId        String?
+  resultadoId       String?
+  mensagem          String?
+  evidencia         String?
+  registradoPorNome String?
+
+  @@index([incidenteId, ocorridaEm])
+  @@map("qualidade_ocorrencias")
+}
+
+/// Toda mudança no incidente: quem, quando, o que era e o que ficou.
+model QualidadeIncidenteHistorico {
+  id          String             @id @default(cuid())
+  incidenteId String
+  incidente   QualidadeIncidente @relation(fields: [incidenteId], references: [id], onDelete: Cascade)
+
+  criadoEm    DateTime @default(now())
+  usuarioId   String?
+  usuarioNome String
+  acao        String
+  /// [{ campo, antes, depois }]
+  alteracoes  Json?
+  comentario  String?
+
+  @@index([incidenteId, criadoEm])
+  @@map("qualidade_incidente_historico")
+}
+
+/// Trava contra execuções simultâneas do mesmo plano. Expira sozinha: uma
+/// execução que morreu no meio (função encerrada pela plataforma) não
+/// bloqueia a próxima para sempre.
+model QualidadeTrava {
+  chave       String   @id
+  execucaoId  String?
+  adquiridaEm DateTime @default(now())
+  expiraEm    DateTime
+
+  @@map("qualidade_travas")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ENGENHARIA CIVIL — obras, reformas, laudos, vistorias, projetos
+// (arquitetônico, estrutural e complementares) e regularização (ART, alvará,
+// habite-se, AVCB). Cada serviço tem etapas, registros e documentos.
+// Migration: prisma/migrations_preparadas/20261102_engenharia
+// ═══════════════════════════════════════════════════════════════════════════
+
+enum TipoServicoEngenharia {
+  OBRA_NOVA
+  REFORMA
+  LAUDO_TECNICO
+  VISTORIA
+  PERICIA
+  PROJETO_ARQUITETONICO
+  PROJETO_ESTRUTURAL
+  PROJETO_FUNDACOES
+  PROJETO_HIDROSSANITARIO
+  PROJETO_ELETRICO
+  PROJETO_INCENDIO
+  PROJETO_SPDA
+  PROJETO_CLIMATIZACAO
+  PROJETO_GAS
+  PROJETO_COMPLEMENTAR
+  REGULARIZACAO
+  CONSULTORIA
+  OUTRO
+}
+
+enum StatusServicoEngenharia {
+  PROPOSTA
+  CONTRATADO
+  EM_ANDAMENTO
+  PAUSADO
+  CONCLUIDO
+  CANCELADO
+}
+
+enum StatusEtapaEngenharia {
+  PENDENTE
+  EM_ANDAMENTO
+  CONCLUIDA
+}
+
+/// ART, RRT, alvará, habite-se, AVCB, licença: o que o órgão emite ou registra.
+enum TipoRegistroEngenharia {
+  ART
+  RRT
+  ALVARA
+  HABITE_SE
+  AVCB
+  LICENCA_AMBIENTAL
+  OUTRO
+}
+
+enum StatusRegistroEngenharia {
+  A_EMITIR
+  EM_ANALISE
+  EMITIDO
+  CANCELADO
+}
+
+enum CategoriaDocumentoEngenharia {
+  PRANCHA
+  MEMORIAL
+  LAUDO
+  RELATORIO
+  CONTRATO
+  FOTO
+  OUTRO
+}
+
+model ServicoEngenharia {
+  id String @id @default(cuid())
+
+  /// "ENG-2026-0001": sequencial por ano
+  codigo           String @unique
+  numeroSequencial Int
+  anoReferencia    Int
+
+  titulo    String
+  tipo      TipoServicoEngenharia
+  status    StatusServicoEngenharia @default(PROPOSTA)
+  descricao String?
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  /// Local da obra/vistoria: { logradouro, numero, complemento, bairro, cidade, uf, cep }
+  endereco Json?
+  areaM2   Float?
+
+  responsavelId String?
+  responsavel   Usuario? @relation("responsavelEngenharia", fields: [responsavelId], references: [id])
+
+  orcamentoId     String?
+  orcamento       Orcamento? @relation(fields: [orcamentoId], references: [id])
+  valorContratado Float?
+
+  dataInicio    DateTime?
+  prazoPrevisto DateTime?
+  dataConclusao DateTime?
+
+  observacoes String?
+
+  etapas     EtapaEngenharia[]
+  registros  RegistroEngenharia[]
+  documentos DocumentoEngenharia[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([anoReferencia, numeroSequencial])
+  @@index([empresaId])
+  @@index([status])
+  @@map("engenharia_servicos")
+}
+
+model EtapaEngenharia {
+  id        String            @id @default(cuid())
+  servicoId String
+  servico   ServicoEngenharia @relation(fields: [servicoId], references: [id], onDelete: Cascade)
+
+  ordem       Int
+  nome        String
+  status      StatusEtapaEngenharia @default(PENDENTE)
+  prazo       DateTime?
+  concluidaEm DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([servicoId])
+  @@map("engenharia_etapas")
+}
+
+model RegistroEngenharia {
+  id        String            @id @default(cuid())
+  servicoId String
+  servico   ServicoEngenharia @relation(fields: [servicoId], references: [id], onDelete: Cascade)
+
+  tipo        TipoRegistroEngenharia
+  numero      String?
+  /// CREA-MG, CAU, Prefeitura de ..., Corpo de Bombeiros
+  orgao       String?
+  status      StatusRegistroEngenharia @default(A_EMITIR)
+  dataEmissao DateTime?
+  validade    DateTime?
+  valorTaxa   Float?
+  observacao  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([servicoId])
+  @@map("engenharia_registros")
+}
+
+model DocumentoEngenharia {
+  id        String            @id @default(cuid())
+  servicoId String
+  servico   ServicoEngenharia @relation(fields: [servicoId], references: [id], onDelete: Cascade)
+
+  nome      String
+  categoria CategoriaDocumentoEngenharia @default(OUTRO)
+  revisao   Int                          @default(0)
+
+  /// caminho no Storage (engenharia/<servicoId>/...) e endereço para abrir
+  caminho  String
+  url      String
+  tamanho  Int?
+  mimeType String?
+
+  enviadoPorId String?
+  enviadoPor   Usuario? @relation(fields: [enviadoPorId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@index([servicoId])
+  @@map("engenharia_documentos")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SST — PGR (NR-01): programa por cliente, grupos homogêneos de exposição
+// (setor/cargo), inventário de riscos com matriz probabilidade × severidade
+// e plano de ação pela hierarquia de controle.
+// Migration: prisma/migrations_preparadas/20261103_sst_pgr
+// ═══════════════════════════════════════════════════════════════════════════
+
+enum StatusPgr {
+  RASCUNHO
+  VIGENTE
+  EM_REVISAO
+  ARQUIVADO
+}
+
+/// Grupo do risco ocupacional (NR-01; psicossocial incluído na atualização do GRO)
+enum TipoRiscoSst {
+  FISICO
+  QUIMICO
+  BIOLOGICO
+  ERGONOMICO
+  PSICOSSOCIAL
+  ACIDENTE
+}
+
+enum ExposicaoSst {
+  HABITUAL_PERMANENTE
+  HABITUAL_INTERMITENTE
+  OCASIONAL
+}
+
+/// Hierarquia de controle (NR-01)
+enum HierarquiaControleSst {
+  ELIMINACAO
+  SUBSTITUICAO
+  ENGENHARIA
+  ADMINISTRATIVA
+  EPI
+}
+
+enum StatusAcaoSst {
+  PENDENTE
+  EM_ANDAMENTO
+  CONCLUIDA
+  CANCELADA
+}
+
+model SstPgr {
+  id String @id @default(cuid())
+
+  /// "PGR-2026-0001": sequencial por ano
+  codigo           String @unique
+  numeroSequencial Int
+  anoReferencia    Int
+  revisao          Int    @default(0)
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  /// estabelecimento avaliado (o cliente pode ter mais de um)
+  estabelecimento String
+  endereco        Json?
+  cnae            String?
+
+  /// inscrição do estabelecimento onde fica o ambiente de trabalho, para o
+  /// grupo [infoAmb] do S-2240: 1 = CNPJ (14), 3 = CAEPF (12), 4 = CNO (12)
+  tipoInscricaoEstabelecimento Int?
+  inscricaoEstabelecimento     String?
+  /// localAmb do S-2240: 1 = estabelecimento do próprio empregador,
+  /// 2 = de terceiros (só em cessão de mão de obra — MOS, item 2.2)
+  localEstabelecimento         Int?    @default(1)
+
+  /// responsável pelos registros ambientais: quem assina o LTCAT ou o
+  /// documento que o substitui (grupo [respReg] do S-2240, MOS item 11.1)
+  respRegistrosCpf            String?
+  /// ideOC: 1 = CRM, 4 = CREA, 9 = outros
+  respRegistrosOrgao          Int?
+  respRegistrosDescricaoOrgao String?
+  respRegistrosNumero         String?
+  respRegistrosUf             String?
+  /// grau de risco da NR-04 (1 a 4)
+  grauRisco                   Int?
+  numeroTrabalhadores         Int?
+
+  responsavelId String?
+  responsavel   Usuario? @relation("responsavelSst", fields: [responsavelId], references: [id])
+
+  status             StatusPgr @default(RASCUNHO)
+  dataElaboracao     DateTime?
+  /// NR-01: revisão a cada 2 anos, ou antes se mudar o processo
+  vigenciaAte        DateTime?
+  metodologia        String?
+  /// NR-01, item 1.5.6: o que fazer na emergência, quem aciona e com que
+  /// recursos. É seção obrigatória do documento e não sai do inventário.
+  planoEmergencia    String?
+  /// recursos e contatos: brigada, ambulatório, bombeiros, hospital de
+  /// referência. Campo próprio porque é o que se procura primeiro.
+  recursosEmergencia String?
+  observacoes        String?
+
+  ghes           SstGhe[]
+  revisoes       SstPgrRevisao[]
+  treinamentos   SstTreinamento[]
+  acoes          SstAcao[]
+  pcmsos         SstPcmso[]
+  ltcats         SstLtcat[]
+  lips           SstLip[]
+  ergonomias     SstErgonomia[]
+  pcas           SstPca[]
+  eventosEsocial SstEventoEsocial[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  epcs      SstEpc[]
+  inspecoes SstInspecao[]
+
+  @@unique([anoReferencia, numeroSequencial])
+  @@index([empresaId])
+  @@index([status])
+  @@map("sst_pgr")
+}
+
+/// Grupo homogêneo de exposição: setor + cargo/função com a mesma exposição
+model SstGhe {
+  id    String @id @default(cuid())
+  pgrId String
+  pgr   SstPgr @relation(fields: [pgrId], references: [id], onDelete: Cascade)
+
+  ordem               Int
+  setor               String
+  cargo               String
+  descricaoAtividades String?
+  numeroTrabalhadores Int?
+
+  riscos             SstRisco[]
+  trabalhadores      SstTrabalhador[]
+  examesPcmso        SstPcmsoExame[]
+  treinamentos       SstTreinamento[]
+  situacoesErgonomia SstErgonomiaSituacao[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  epcs      SstEpc[]
+  inspecoes SstInspecao[]
+
+  @@index([pgrId])
+  @@map("sst_ghe")
+}
+
+model SstRisco {
+  id    String @id @default(cuid())
+  gheId String
+  ghe   SstGhe @relation(fields: [gheId], references: [id], onDelete: Cascade)
+
+  tipo                  TipoRiscoSst
+  /// agente ou perigo: "Ruído contínuo", "Trabalho em altura", "Sílica"
+  perigo                String
+  fonteGeradora         String?
+  possiveisDanos        String?
+  exposicao             ExposicaoSst @default(HABITUAL_INTERMITENTE)
+  /// matriz 5×5: 1 (raro / leve) a 5 (quase certo / catastrófico)
+  probabilidade         Int
+  severidade            Int
+  /// medição: "85 dB(A) — LT 85 dB(A)"; vazio quando só qualitativa
+  avaliacaoQuantitativa String?
+  medidasExistentes     String?
+  episIndicados         String?
+
+  // ── Codificação do eSocial (S-2240, grupo [agNoc]) ────────────────────
+  // O inventário fala a língua da NR-01 ("Ruído contínuo"); o eSocial só
+  // aceita os códigos da Tabela 24. Sem estes campos o S-2240 não sai, e
+  // é por isso que eles ficam no risco e não numa tabela paralela: quem
+  // classifica o perigo é quem sabe o código.
+
+  /// código da Tabela 24 do eSocial, ex.: "02.01.001" (ruído)
+  codigoAgenteNocivo    String?
+  /// dscAgNoc: obrigatório nos códigos genéricos ("e seus compostos")
+  descricaoAgenteNocivo String?
+  tipoAvaliacaoAgente   TipoAvaliacaoAgenteSst?
+  /// intConc: intensidade medida, nos limites do leiaute (10 dígitos, 4 casas)
+  intensidade           Decimal?                @db.Decimal(10, 4)
+  /// limTol: só sílica livre (01.18.001) e calor (02.01.014) — MOS, item 7.1
+  limiteTolerancia      Decimal?                @db.Decimal(10, 4)
+  /// unMed: 1 a 30, conforme os valores válidos do campo no leiaute
+  unidadeMedida         Int?
+  /// tecMedicao: a norma cuja metodologia foi usada, não o aparelho (MOS 3.3)
+  tecnicaMedicao        String?
+  /// nrProcJud: só para o código 05.01.001
+  processoJudicial      String?
+
+  /// Risco do inventário que não é agente nocivo do Anexo IV do Decreto
+  /// 3.048/1999 — ergonômicos, de acidente e psicossociais, em regra. O PGR
+  /// os gerencia; o S-2240 não os informa. Sem esta marca, um risco desses
+  /// ficaria para sempre "sem código" e travaria o evento do trabalhador.
+  foraDoAnexoIv Boolean @default(false)
+
+  // ── EPC e EPI (grupo [epcEpi] do S-2240 e requisitos da NR-06) ─────────
+  usoEpc    UsoProtecaoSst?
+  epcEficaz Boolean?
+  usoEpi    UsoProtecaoSst?
+  epiEficaz Boolean?
+
+  /// grupo [epiCompl]: os seis requisitos da NR-06 e da NR-09, um por campo
+  epiMedidaProtecao         Boolean?
+  epiCondicoesFuncionamento Boolean?
+  epiUsoIninterrupto        Boolean?
+  epiPrazoValidade          Boolean?
+  epiPeriodicidadeTroca     Boolean?
+  epiHigienizacao           Boolean?
+
+  acoes              SstAcao[]
+  examesPcmso        SstPcmsoExame[]
+  epis               SstRiscoEpi[]
+  itensLip           SstLipItem[]
+  situacoesErgonomia SstErgonomiaSituacao[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  epcs SstEpc[]
+
+  @@index([gheId])
+  @@map("sst_riscos")
+}
+
+model SstAcao {
+  id    String @id @default(cuid())
+  pgrId String
+  pgr   SstPgr @relation(fields: [pgrId], references: [id], onDelete: Cascade)
+
+  /// risco que a ação trata (vazio = ação geral do programa)
+  riscoId String?
+  risco   SstRisco? @relation(fields: [riscoId], references: [id], onDelete: SetNull)
+
+  descricao   String
+  hierarquia  HierarquiaControleSst
+  responsavel String?
+  prazo       DateTime?
+  status      StatusAcaoSst         @default(PENDENTE)
+  concluidaEm DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  inspecaoItens SstInspecaoItem[]
+
+  @@index([pgrId])
+  @@index([riscoId])
+  @@map("sst_acoes")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SST — TRABALHADORES E PCMSO (NR-07)
+// ═══════════════════════════════════════════════════════════════════════════
+// O PGR já estava aqui: GHE, inventário de riscos e plano de ação. Faltava a
+// pessoa. ASO, exames, ficha de EPI, treinamento e os eventos do eSocial
+// pendem todos de um trabalhador com CPF, matrícula, cargo e admissão, então
+// o cadastro vem antes do PCMSO.
+//
+// O PCMSO não se inventa: a NR-07 manda que ele parta do inventário de
+// riscos do PGR. Por isso SstPcmsoExame aponta para SstRisco — o exame
+// existe *porque* há um risco, e o documento mostra essa ligação.
+//
+// Migration: prisma/migrations_preparadas/20261206_sst_trabalhadores_pcmso
+// ═══════════════════════════════════════════════════════════════════════════
+
+enum SituacaoTrabalhadorSst {
+  ATIVO
+  AFASTADO
+  DEMITIDO
+}
+
+/// Natureza do exame na NR-07 (a mesma lista do campo tpExameOcup do S-2220)
+enum TipoExameSst {
+  ADMISSIONAL
+  PERIODICO
+  RETORNO_AO_TRABALHO
+  MUDANCA_DE_RISCO
+  MONITORACAO_PONTUAL
+  DEMISSIONAL
+}
+
+/// Trabalhador do cliente. É o cadastro de que ASO, EPI e eSocial dependem.
+/// Natureza do que foi feito: o 7.5.7 separa exame clínico de exames
+/// complementares, e o relatório anual conta os dois em alíneas diferentes
+/// (7.6.2 "a" e "b").
+enum EspecieExameSst {
+  CLINICO
+  COMPLEMENTAR
+}
+
+/// Conclusão do exame clínico, que vai no ASO (7.5.19.1 "e"). A norma pede
+/// apto ou inapto; a restrição é prática corrente e fica registrada à parte
+/// para não descaracterizar o campo da norma.
+enum AptidaoSst {
+  APTO
+  APTO_COM_RESTRICAO
+  INAPTO
+}
+
+/// Leitura do exame complementar. Alimenta a estatística de resultados
+/// anormais do 7.6.2 "c".
+enum InterpretacaoExameSst {
+  NORMAL
+  ALTERADO
+  INCONCLUSIVO
+}
+
+/// Avaliação do agente nocivo no S-2240 (tpAval).
+enum TipoAvaliacaoAgenteSst {
+  QUANTITATIVO
+  QUALITATIVO
+}
+
+/// utilizEPC e utilizEPI do S-2240: 0, 1 e 2 do leiaute.
+enum UsoProtecaoSst {
+  NAO_SE_APLICA
+  NAO_IMPLEMENTA
+  IMPLEMENTA
+}
+
+/// ordExame do S-2220. "Inicial" é o primeiro exame daquele tipo no
+/// declarante, ainda que anterior à obrigatoriedade (MOS, item 2.1).
+enum OrdemExameSst {
+  INICIAL
+  SEQUENCIAL
+}
+
+/// indResult do S-2220. Estável e agravamento só aparecem na segunda
+/// avaliação de um exame que já estava alterado (MOS, item 1.6).
+enum ResultadoEsocialSst {
+  NORMAL
+  ALTERADO
+  ESTAVEL
+  AGRAVAMENTO
+}
+
+model SstTrabalhador {
+  id String @id @default(cuid())
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  nome String
+  /// só dígitos, 11 posições; o eSocial identifica o trabalhador por ele
+  cpf  String
+
+  matricula String?
+  cargo     String
+  setor     String?
+
+  /// grupo homogêneo de exposição; é daqui que saem os exames do PCMSO
+  gheId String?
+  ghe   SstGhe? @relation(fields: [gheId], references: [id], onDelete: SetNull)
+
+  dataNascimento DateTime?
+  dataAdmissao   DateTime?
+  dataDemissao   DateTime?
+
+  situacao    SituacaoTrabalhadorSst @default(ATIVO)
+  observacoes String?
+
+  examesRealizados       SstExameRealizado[]
+  audiometrias           SstAudiometria[]
+  treinamentosRealizados SstTreinamentoRealizado[]
+  epiEntregas            SstEpiEntrega[]
+  eventosEsocial         SstEventoEsocial[]
+  cats                   SstCat[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  /// o mesmo CPF pode estar em dois clientes diferentes, mas não duas vezes no mesmo
+  @@unique([empresaId, cpf])
+  @@index([empresaId])
+  @@index([gheId])
+  @@index([situacao])
+  @@map("sst_trabalhadores")
+}
+
+/// Programa de Controle Médico de Saúde Ocupacional (NR-07)
+model SstPcmso {
+  id String @id @default(cuid())
+
+  /// "PCMSO-2026-0001": sequencial por ano
+  codigo           String @unique
+  numeroSequencial Int
+  anoReferencia    Int
+  revisao          Int    @default(0)
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  /// PGR de onde saiu o inventário de riscos (NR-07: o PCMSO parte dele)
+  pgrId String?
+  pgr   SstPgr? @relation(fields: [pgrId], references: [id], onDelete: SetNull)
+
+  estabelecimento     String
+  numeroTrabalhadores Int?
+
+  /// médico coordenador do programa (NR-07 exige nome e CRM no documento)
+  medicoCoordenador String?
+  crmCoordenador    String?
+  /// o grupo [respMonit] do S-2220 pede também CPF e UF do CRM
+  cpfCoordenador    String?
+  ufCrmCoordenador  String?
+
+  responsavelId String?
+  responsavel   Usuario? @relation("responsavelPcmso", fields: [responsavelId], references: [id])
+
+  /// mesmo ciclo de vida do PGR, por isso reaproveita o enum
+  status         StatusPgr @default(RASCUNHO)
+  dataElaboracao DateTime?
+  /// NR-07: o PCMSO é anual
+  vigenciaAte    DateTime?
+
+  diretrizes  String?
+  observacoes String?
+
+  /// 7.5.4 "c": critérios de interpretação e de conduta diante dos achados
+  /// dos exames. É conteúdo obrigatório do documento, não opcional.
+  criteriosConduta String?
+
+  /// NR-07, item 7.5.3: avaliação do estado de saúde dos empregados em
+  /// atividades críticas — as que exigem avaliação médica específica para
+  /// definir a aptidão (glossário da NR-07). Seção própria nos PCMSO do
+  /// mercado, separada dos critérios gerais de conduta.
+  atividadesCriticas String?
+
+  /// data do relatório analítico anual já emitido (NR-07, item 7.6.1)
+  relatorioAnualEm DateTime?
+
+  exames           SstPcmsoExame[]
+  examesRealizados SstExameRealizado[]
+  eventosEsocial   SstEventoEsocial[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([anoReferencia, numeroSequencial])
+  @@index([empresaId])
+  @@index([pgrId])
+  @@index([status])
+  @@map("sst_pcmso")
+}
+
+/// Exame previsto no PCMSO para um grupo homogêneo, ligado ao risco que o exige
+model SstPcmsoExame {
+  id      String   @id @default(cuid())
+  pcmsoId String
+  pcmso   SstPcmso @relation(fields: [pcmsoId], references: [id], onDelete: Cascade)
+
+  ordem Int
+
+  /// grupo a que o exame se aplica (vazio = todos os trabalhadores)
+  gheId String?
+  ghe   SstGhe? @relation(fields: [gheId], references: [id], onDelete: SetNull)
+
+  /// risco do inventário que justifica o exame; vazio = exame clínico geral
+  riscoId String?
+  risco   SstRisco? @relation(fields: [riscoId], references: [id], onDelete: SetNull)
+
+  /// "Audiometria tonal", "Espirometria", "Avaliação clínica ocupacional"
+  exame String
+
+  /// código da Tabela 27 do eSocial (procRealizado do S-2220), 4 dígitos.
+  /// Fica no exame previsto para o realizado já nascer codificado.
+  codigoProcedimento String?
+
+  /// em que naturezas de exame ele é pedido
+  naturezas TipoExameSst[]
+
+  /// 12 = anual, 6 = semestral; vazio quando a regra não é um número só
+  periodicidadeMeses Int?
+
+  /// a regra como a norma escreve, quando não cabe num número: o RX de
+  /// tórax do Anexo III varia por faixa de LSC × LEO e por anos de
+  /// exposição ("a cada 2 anos até 15 anos e, após, a cada ano")
+  periodicidadeTexto String?
+
+  /// item da norma que sustenta o exame, ex.: "NR-07, Anexo II, item 4.1".
+  /// É dado, e não comentário, porque vai impresso no documento e é
+  /// conferido por teste.
+  baseLegal String?
+
+  obrigatorio Boolean @default(true)
+  observacoes String?
+
+  realizacoes SstExameRealizado[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([pcmsoId])
+  @@index([gheId])
+  @@index([riscoId])
+  @@map("sst_pcmso_exames")
+}
+
+/// Exame efetivamente realizado num trabalhador. É o que o relatório
+/// analítico anual do 7.6.2 conta nas alíneas "a" a "e", e o que o ASO do
+/// 7.5.19 atesta. Sem este registro o relatório sai só com o planejamento.
+model SstExameRealizado {
+  id String @id @default(cuid())
+
+  trabalhadorId String
+  trabalhador   SstTrabalhador @relation(fields: [trabalhadorId], references: [id], onDelete: Cascade)
+
+  /// programa sob o qual o exame foi feito; o relatório anual filtra por ele
+  pcmsoId String?
+  pcmso   SstPcmso? @relation(fields: [pcmsoId], references: [id], onDelete: SetNull)
+
+  /// exame previsto que este realizado atende, quando veio do quadro
+  examePrevistoId String?
+  examePrevisto   SstPcmsoExame? @relation(fields: [examePrevistoId], references: [id], onDelete: SetNull)
+
+  /// admissional, periódico, retorno, mudança de risco, demissional (7.5.6);
+  /// monitoração pontual existe aqui porque é o código 4 do eSocial
+  natureza TipoExameSst
+  /// clínico ou complementar (7.5.7)
+  especie  EspecieExameSst
+
+  exame          String
+  dataRealizacao DateTime
+
+  /// conclusão do exame clínico, para o ASO (7.5.19.1 "e")
+  aptidao       AptidaoSst?
+  /// leitura do exame complementar, para a estatística do 7.6.2 "c"
+  interpretacao InterpretacaoExameSst?
+
+  /// doença relacionada ao trabalho identificada, para o 7.6.2 "d"
+  agravoRelacionado String?
+  /// CAT emitida pela organização, para o 7.6.2 "e"
+  catEmitida        Boolean @default(false)
+  numeroCat         String?
+
+  medicoExaminador String?
+  crmExaminador    String?
+  /// UF do CRM: o campo ufCRM do grupo [medico] do S-2220
+  ufCrmExaminador  String?
+
+  // ── eSocial (S-2220, grupo [exame]) ───────────────────────────────────
+  /// procRealizado: código da Tabela 27
+  codigoProcedimento     String?
+  /// obsProc: obrigatório em 0583, 0998, 0999, 1128, 1230, 1992-1999 e 9999
+  observacaoProcedimento String?
+  /// ordExame: obrigatório na audiometria tonal ocupacional (0281)
+  ordemExame             OrdemExameSst?
+  /// indResult: tem quatro valores, e não os três de InterpretacaoExameSst,
+  /// porque a segunda avaliação de um exame alterado conclui por estável ou
+  /// agravamento (MOS, item 1.6 do S-2220)
+  resultadoEsocial       ResultadoEsocialSst?
+  /// o {indResult} é sigilo médico: só vai ao eSocial com autorização do
+  /// trabalhador (MOS, item 1.6 do S-2220). Sem isto, o campo é omitido.
+  autorizaEnvioResultado Boolean              @default(false)
+
+  /// data do ASO emitido para este exame clínico (7.5.19)
+  asoEmitidoEm DateTime?
+
+  /// audiograma que originou este exame (0281), quando veio do PCA
+  audiometria SstAudiometria?
+
+  observacoes String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([trabalhadorId])
+  @@index([pcmsoId])
+  @@index([dataRealizacao])
+  @@index([natureza])
+  @@map("sst_exames_realizados")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SST — eSocial (S-2220 e S-2240)
+// ═══════════════════════════════════════════════════════════════════════════
+// O evento não é um relatório: é um arquivo com Id único, prazo próprio e
+// histórico de retificação. Por isso ele é guardado, e não gerado de novo a
+// cada clique — o {Id} e o número do recibo têm de sobreviver para que uma
+// retificação aponte para o arquivo certo.
+//
+// O que este módulo NÃO faz: assinar e transmitir. A assinatura exige
+// certificado digital ICP-Brasil do empregador, e a transmissão, o
+// webservice do eSocial. O XML sai pronto para assinar, e a tela diz isso.
+//
+// Migration: prisma/migrations_preparadas/20261206c_sst_esocial
+// ═══════════════════════════════════════════════════════════════════════════
+
+enum TipoEventoEsocial {
+  S_2210
+  S_2220
+  S_2240
+}
+
+enum StatusEventoEsocial {
+  /// XML montado e guardado, ainda não assinado nem transmitido
+  GERADO
+  /// assinado e transmitido fora do sistema; marcado à mão
+  ENVIADO
+  ACEITO
+  REJEITADO
+}
+
+/// EPI informado para um risco: um CA (ou documento de avaliação) por
+/// ocorrência do grupo [epi] do S-2240, que aceita até 50.
+model SstRiscoEpi {
+  id      String   @id @default(cuid())
+  riscoId String
+  risco   SstRisco @relation(fields: [riscoId], references: [id], onDelete: Cascade)
+
+  /// docAval: número do CA ou do documento de avaliação do EPI
+  certificadoAprovacao String
+  /// descrição de apoio, para a ficha de EPI; não vai ao eSocial
+  descricao            String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([riscoId])
+  @@map("sst_riscos_epi")
+}
+
+model SstEventoEsocial {
+  id String @id @default(cuid())
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  tipo TipoEventoEsocial
+
+  trabalhadorId String
+  trabalhador   SstTrabalhador @relation(fields: [trabalhadorId], references: [id], onDelete: Cascade)
+
+  /// S-2220: o ASO que originou o evento (data de emissão)
+  asoEmitidoEm DateTime?
+  pcmsoId      String?
+  pcmso        SstPcmso? @relation(fields: [pcmsoId], references: [id], onDelete: SetNull)
+
+  /// S-2240: o PGR de onde saíram ambiente, agentes e responsável
+  pgrId            String?
+  pgr              SstPgr?   @relation(fields: [pgrId], references: [id], onDelete: SetNull)
+  inicioDaCondicao DateTime?
+
+  /// S-2210: a CAT de onde saiu o evento
+  catId String?
+  cat   SstCat? @relation(fields: [catId], references: [id], onDelete: SetNull)
+
+  /// {Id} do evento: 36 posições, único por empregador (MOD, item 8.3)
+  idEvento String @unique
+
+  /// tpAmb: 1 produção, 2 produção restrita
+  ambiente             Int     @default(2)
+  /// indRetif: 1 original, 2 retificação
+  indicadorRetificacao Int     @default(1)
+  /// nrRecibo do arquivo retificado, quando indicadorRetificacao = 2
+  numeroRecibo         String?
+  /// verProc: versão do aplicativo emissor
+  versaoProcesso       String
+
+  xml String
+
+  status          StatusEventoEsocial @default(GERADO)
+  /// dia 15 do mês seguinte ao fato, adiado para o primeiro dia útil
+  prazoDeEnvio    DateTime?
+  enviadoEm       DateTime?
+  /// número do recibo devolvido pelo eSocial, que uma retificação usa
+  reciboRetorno   String?
+  mensagemRetorno String?
+
+  geradoPorId String?
+  geradoPor   Usuario? @relation("eventosEsocialGerados", fields: [geradoPorId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([empresaId])
+  @@index([trabalhadorId])
+  @@index([tipo, status])
+  @@index([prazoDeEnvio])
+  @@index([catId])
+  @@map("sst_eventos_esocial")
+}
+
+/// Histórico de revisões do PGR. A NR-01 (item 1.5.7.3.2) manda manter o
+/// rastro das alterações por 20 anos, e todo PGR do mercado abre com essa
+/// tabela: o número da revisão não diz o que mudou nem por quê.
+model SstPgrRevisao {
+  id String @id @default(cuid())
+
+  pgrId String
+  pgr   SstPgr @relation(fields: [pgrId], references: [id], onDelete: Cascade)
+
+  /// número da revisão a que esta linha se refere (0 = emissão inicial)
+  numero Int
+  data   DateTime
+
+  /// o que mudou nesta revisão
+  descricao String
+  /// o que motivou: mudança de processo, acidente, vencimento, auditoria
+  motivo    MotivoRevisaoSst @default(PERIODICA)
+
+  responsavelId   String?
+  responsavel     Usuario? @relation("revisaoPgr", fields: [responsavelId], references: [id])
+  /// quem assinou, quando não é usuário do sistema
+  responsavelNome String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([pgrId, numero])
+  @@index([pgrId])
+  @@map("sst_pgr_revisoes")
+}
+
+enum MotivoRevisaoSst {
+  EMISSAO_INICIAL
+  PERIODICA
+  MUDANCA_DE_PROCESSO
+  ACIDENTE_OU_DOENCA
+  INEFICACIA_DE_MEDIDA
+  EXIGENCIA_LEGAL
+  AUDITORIA
+}
+
+/// Matriz de treinamentos: o que cada grupo homogêneo precisa ter feito, com
+/// a norma que exige, a carga horária e a reciclagem. Sem gheId, o
+/// treinamento vale para todo o estabelecimento.
+model SstTreinamento {
+  id String @id @default(cuid())
+
+  pgrId String
+  pgr   SstPgr @relation(fields: [pgrId], references: [id], onDelete: Cascade)
+
+  gheId String?
+  ghe   SstGhe? @relation(fields: [gheId], references: [id], onDelete: SetNull)
+
+  titulo String
+  /// norma que exige o treinamento, ex.: "NR-35"
+  norma  String?
+
+  cargaHorariaInicial    Int?
+  /// carga da reciclagem, quando difere da inicial
+  cargaHorariaReciclagem Int?
+  /// de quantos em quantos meses recicla; nulo = sem reciclagem periódica
+  reciclagemMeses        Int?
+
+  obrigatorio Boolean @default(true)
+  observacoes String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  realizados SstTreinamentoRealizado[]
+
+  @@index([pgrId])
+  @@index([gheId])
+  @@map("sst_treinamentos")
+}
+
+/// LTCAT — Laudo Técnico das Condições Ambientais do Trabalho (art. 58, § 1º,
+/// do Decreto 3.048/1999). É o documento que caracteriza, por função e por
+/// período, a exposição a agente nocivo do Anexo IV do mesmo decreto, e é
+/// dele que saem o PPP e o enquadramento para aposentadoria especial.
+///
+/// Fica em tabela própria, e não como seção do PGR, porque tem vida própria:
+/// o INSS pede o laudo do período trabalhado, então os laudos anteriores
+/// continuam valendo como prova depois de substituídos. O inventário de
+/// riscos do PGR é a fonte dos dados; o laudo é a fotografia datada dele.
+model SstLtcat {
+  id String @id @default(cuid())
+
+  /// "LTCAT-2026-0001": sequencial por ano
+  codigo           String @unique
+  numeroSequencial Int
+  anoReferencia    Int
+  revisao          Int    @default(0)
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  /// PGR de onde sai o inventário avaliado
+  pgrId String?
+  pgr   SstPgr? @relation(fields: [pgrId], references: [id], onDelete: SetNull)
+
+  estabelecimento String
+  /// endereço do local avaliado, quando difere do cadastro do cliente
+  endereco        Json?
+
+  responsavelId String?
+  responsavel   Usuario? @relation("responsavelLtcat", fields: [responsavelId], references: [id])
+
+  /// o LTCAT é assinado por engenheiro de segurança do trabalho ou por
+  /// médico do trabalho (art. 58, § 1º, do Decreto 3.048/1999)
+  habilitacao      HabilitacaoLtcat?
+  /// registro no conselho de quem assina, ex.: "CREA-MG 182340"
+  registroConselho String?
+  /// ART ou RRT do laudo, quando exigida pelo conselho
+  numeroArt        String?
+
+  /// mesmo ciclo de vida do PGR e do PCMSO, por isso reaproveita o enum
+  status StatusPgr @default(RASCUNHO)
+
+  /// período do levantamento de campo: é o que o INSS confere contra o
+  /// período trabalhado, e não a data em que o laudo foi digitado
+  levantamentoInicio DateTime?
+  levantamentoFim    DateTime?
+  dataEmissao        DateTime?
+  /// o decreto não fixa validade: o laudo vale enquanto o ambiente não
+  /// mudar. O campo serve de lembrete de reavaliação, não de prazo legal.
+  reavaliarAte       DateTime?
+
+  objetivo     String?
+  metodologia  String?
+  /// aparelhagem usada, com número de série e data de calibração
+  equipamentos String?
+  conclusao    String?
+  observacoes  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([anoReferencia, numeroSequencial])
+  @@index([empresaId])
+  @@index([pgrId])
+  @@map("sst_ltcat")
+}
+
+enum HabilitacaoLtcat {
+  ENGENHEIRO_SEGURANCA
+  MEDICO_TRABALHO
+}
+
+/**
+ * LIP — laudo de insalubridade e periculosidade.
+ * Mesmo inventário do PGR, outra pergunta. O LTCAT pergunta se a exposição
+ * enseja aposentadoria especial (Anexo IV do Decreto 3.048/1999); o LIP
+ * pergunta se ela gera adicional de insalubridade (NR-15) ou de
+ * periculosidade (NR-16). As respostas divergem de propósito: no LTCAT o EPI
+ * eficaz não afasta o ruído (STF, Tema 555), e no LIP o EPI que comprovadamente
+ * elimina ou neutraliza a exposição afasta o adicional (NR-15, item 15.4.1,
+ * "b", e Súmula 80 do TST) — desde que o uso seja efetivo (Súmula 289 do TST).
+ * O enquadramento é por item, não por laudo: a mesma perícia pode achar um
+ * agente insalubre de grau médio e outro perigoso, e o item 15.3 manda pagar
+ * só o grau mais elevado.
+ */
+model SstLip {
+  id String @id @default(cuid())
+
+  /// "LIP-2026-0001": sequencial por ano
+  codigo           String @unique
+  numeroSequencial Int
+  anoReferencia    Int
+  revisao          Int    @default(0)
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  /// PGR de onde sai o inventário periciado
+  pgrId String?
+  pgr   SstPgr? @relation(fields: [pgrId], references: [id], onDelete: SetNull)
+
+  estabelecimento String
+  endereco        Json?
+
+  responsavelId String?
+  responsavel   Usuario? @relation("responsavelLip", fields: [responsavelId], references: [id])
+
+  /// art. 195 da CLT e NR-16, item 16.3: a caracterização é feita por médico
+  /// do trabalho ou engenheiro de segurança do trabalho
+  habilitacao      HabilitacaoLtcat?
+  registroConselho String?
+  numeroArt        String?
+
+  status StatusPgr @default(RASCUNHO)
+
+  /// uma perícia pode ser só de insalubridade, só de periculosidade ou das
+  /// duas; o documento só imprime a parte que foi apurada
+  apuraInsalubridade  Boolean @default(true)
+  apuraPericulosidade Boolean @default(true)
+
+  levantamentoInicio DateTime?
+  levantamentoFim    DateTime?
+  dataEmissao        DateTime?
+  reavaliarAte       DateTime?
+
+  objetivo     String?
+  /// NR-15, item 15.6: "o perito descreverá no laudo a técnica e a
+  /// aparelhagem utilizadas"
+  metodologia  String?
+  equipamentos String?
+  conclusao    String?
+  observacoes  String?
+
+  itens SstLipItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([anoReferencia, numeroSequencial])
+  @@index([empresaId])
+  @@index([pgrId])
+  @@map("sst_lip")
+}
+
+/**
+ * Um risco do inventário, periciado neste laudo.
+ * Fica aqui, e não no risco do PGR, porque o enquadramento é datado: o mesmo
+ * risco pode ser insalubre num laudo e deixar de ser no seguinte, depois de
+ * uma medida de proteção. O que o sistema propõe vem da norma; o que vale é o
+ * que o profissional confirma.
+ */
+model SstLipItem {
+  id    String @id @default(cuid())
+  lipId String
+  lip   SstLip @relation(fields: [lipId], references: [id], onDelete: Cascade)
+
+  riscoId String
+  risco   SstRisco @relation(fields: [riscoId], references: [id], onDelete: Cascade)
+
+  /// anexo da NR-15 que caracteriza, ex.: "1", "11", "13", "13-A", "14"
+  anexoNr15      String?
+  /// grupo e atividade do Anexo 13 ou 14, quando a caracterização é por atividade
+  atividadeAnexo String?
+  grau           GrauInsalubridade @default(NAO_APURADO)
+
+  /// NR-15, item 15.4: medida de proteção que elimina ou neutraliza, com a
+  /// comprovação exigida pela Súmula 289 do TST
+  neutralizado        Boolean @default(false)
+  justificativaNeutra String?
+
+  /// anexo da NR-16, ex.: "I", "II", "III", "IV", "V", "VI", "RADIACOES"
+  anexoNr16 String?
+  perigosa  Boolean @default(false)
+
+  fundamentacao String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([lipId, riscoId])
+  @@index([lipId])
+  @@index([riscoId])
+  @@map("sst_lip_itens")
+}
+
+/**
+ * NR-15, itens 15.2.1 a 15.2.3: 40% grau máximo, 20% médio, 10% mínimo, sobre
+ * o salário mínimo. NAO_APURADO é o estado inicial do item trazido do
+ * inventário — o documento o imprime como pendência, nunca como "não
+ * insalubre".
+ */
+enum GrauInsalubridade {
+  NAO_APURADO
+  NAO_INSALUBRE
+  MINIMO
+  MEDIO
+  MAXIMO
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SST — ERGONOMIA (NR-17): AEP e AET
+// ═══════════════════════════════════════════════════════════════════════════
+// A NR-17 de 2021 trocou a "Análise Ergonômica do Trabalho" obrigatória e
+// única por dois degraus (item 17.3):
+//   AEP — avaliação ergonômica preliminar (17.3.1): de TODA situação de
+//         trabalho que exija adaptação às características psicofisiológicas
+//         do trabalhador. Pode ser qualitativa, semiquantitativa,
+//         quantitativa ou combinação (17.3.1.1) e tem de ser registrada
+//         (17.3.1.2.1). Seu resultado integra o inventário do PGR (17.3.5).
+//   AET — análise ergonômica do trabalho (17.3.2 a 17.3.3): só quando um dos
+//         quatro gatilhos ocorre, com as seis etapas do 17.3.3, ouvindo os
+//         trabalhadores (17.3.8) e guardada por 20 anos (17.3.7).
+// Um registro serve aos dois: `tipo` decide quais seções o documento exige.
+//
+// Migration: prisma/migrations_preparadas/20261206g_sst_ergonomia
+// ═══════════════════════════════════════════════════════════════════════════
+
+enum TipoErgonomiaSst {
+  AEP
+  AET
+}
+
+/// Porte para a regra do item 17.3.4: ME e EPP de grau de risco 1 e 2 e o MEI
+/// não são obrigados a elaborar a AET (salvo gatilhos "c" e "d" do 17.3.2).
+enum PorteEmpresaSst {
+  MEI
+  ME
+  EPP
+  DEMAIS
+}
+
+/// NR-17, item 17.3.2, alíneas "a" a "d"
+enum GatilhoAetSst {
+  NECESSIDADE_APROFUNDAR
+  INADEQUACAO_DAS_ACOES
+  ACOMPANHAMENTO_DE_SAUDE
+  ACIDENTE_OU_DOENCA
+}
+
+/// NR-17, item 17.3.1.1
+enum AbordagemErgonomicaSst {
+  QUALITATIVA
+  SEMIQUANTITATIVA
+  QUANTITATIVA
+}
+
+enum ResultadoVerificacaoSst {
+  NAO_AVALIADO
+  ATENDE
+  NAO_ATENDE
+  NAO_SE_APLICA
+}
+
+model SstErgonomia {
+  id String @id @default(cuid())
+
+  tipo TipoErgonomiaSst
+
+  /// "AEP-2026-0001" / "AET-2026-0001": sequencial por tipo e ano
+  codigo           String @unique
+  numeroSequencial Int
+  anoReferencia    Int
+  revisao          Int    @default(0)
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  /// PGR cujo inventário recebe o resultado (17.3.5) e cujo plano de ação
+  /// recebe as medidas e recomendações (17.3.6)
+  pgrId String?
+  pgr   SstPgr? @relation(fields: [pgrId], references: [id], onDelete: SetNull)
+
+  estabelecimento  String
+  porte            PorteEmpresaSst @default(DEMAIS)
+  /// o item 17.4.7.1 dispensa quem tem até 10 empregados
+  numeroEmpregados Int?
+
+  responsavelId String?
+  responsavel   Usuario? @relation("responsavelErgonomia", fields: [responsavelId], references: [id])
+
+  /// A NR-17 não reserva a AEP/AET a uma profissão; o documento diz quem a
+  /// elaborou e com que formação, e é o que o fiscal pergunta.
+  elaboradoPor         String?
+  formacao             String?
+  registroProfissional String?
+
+  status StatusPgr @default(RASCUNHO)
+
+  avaliacaoInicio DateTime?
+  avaliacaoFim    DateTime?
+  dataEmissao     DateTime?
+  reavaliarAte    DateTime?
+
+  abordagens       AbordagemErgonomicaSst[]
+  /// só na AET: por que ela foi feita (17.3.2)
+  gatilhos         GatilhoAetSst[]
+  gatilhoDescricao String?
+
+  /// 17.3.8: os empregados são ouvidos na AEP e na AET
+  trabalhadoresOuvidos Boolean @default(false)
+  ouvidosDescricao     String?
+
+  objetivo    String?
+  /// 17.3.3, alínea "c": métodos, técnicas e ferramentas, com a justificativa
+  metodologia String?
+
+  // as seis etapas da AET (17.3.3). "c" é a metodologia acima.
+  etapaDemanda       String?
+  etapaFuncionamento String?
+  diagnostico        String?
+  recomendacoes      String?
+  restituicao        String?
+  restituicaoEm      DateTime?
+
+  conclusao   String?
+  observacoes String?
+
+  situacoes SstErgonomiaSituacao[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tipo, anoReferencia, numeroSequencial])
+  @@index([empresaId])
+  @@index([pgrId])
+  @@map("sst_ergonomia")
+}
+
+/// Uma situação de trabalho avaliada: o posto, a tarefa, o grupo de pessoas.
+model SstErgonomiaSituacao {
+  id          String       @id @default(cuid())
+  ergonomiaId String
+  ergonomia   SstErgonomia @relation(fields: [ergonomiaId], references: [id], onDelete: Cascade)
+
+  /// grupo homogêneo do PGR a que a situação pertence
+  gheId String?
+  ghe   SstGhe? @relation(fields: [gheId], references: [id], onDelete: SetNull)
+
+  ordem                 Int
+  nome                  String
+  descricao             String?
+  trabalhadoresExpostos Int?
+
+  // ── medidas de prevenção (17.4.3.1) ────────────────────────────────────
+  prevPausas               Boolean  @default(false)
+  prevAlternancia          Boolean  @default(false)
+  prevForma                Boolean  @default(false)
+  prevOutras               Boolean  @default(false)
+  /// 17.4.3.2: pausas fora do posto e sem aumento da cadência; vazio = não verificado
+  pausasForaDoPosto        Boolean?
+  pausasSemAumentoCadencia Boolean?
+  medidasDescricao         String?
+
+  // ── medições que a norma fixa em número ────────────────────────────────
+  manuseioCargas        Boolean  @default(false)
+  /// 17.5.2.1: distância horizontal da pega ao corpo, em cm
+  alcanceHorizontalCm   Int?
+  exigeAtencaoConstante Boolean  @default(false)
+  /// 17.8.4.1.2: dB(A) equivalente, circuito Slow
+  ruidoDbA              Decimal? @db.Decimal(5, 1)
+  /// quando há norma técnica oficial para o ambiente, vale ela (17.8.4.1.1)
+  ruidoNormaEspecifica  Boolean  @default(false)
+  /// 17.8.4.2: faixa de 18 a 25 °C em ambiente climatizado
+  temperaturaC          Decimal? @db.Decimal(4, 1)
+  ambienteClimatizado   Boolean  @default(false)
+
+  // ── Anexo II: teleatendimento / telemarketing ──────────────────────────
+  teleatendimento          Boolean @default(false)
+  teleMinutosDia           Int?
+  teleMinutosSemana        Int?
+  telePausas               Int?
+  telePausaMinutos         Int?
+  teleIntervaloMinutos     Int?
+  teleTreinoInicialMin     Int?
+  teleTreinoPeriodicoMeses Int?
+
+  // ── avaliação ─────────────────────────────────────────────────────────
+  /// matriz 5×5 do PGR, para o resultado poder entrar no inventário (17.3.5)
+  probabilidade Int?
+  severidade    Int?
+  diagnostico   String?
+  recomendacoes String?
+
+  /// risco do inventário criado a partir desta situação
+  riscoId String?
+  risco   SstRisco? @relation(fields: [riscoId], references: [id], onDelete: SetNull)
+
+  verificacoes SstErgonomiaVerificacao[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ergonomiaId])
+  @@index([gheId])
+  @@index([riscoId])
+  @@map("sst_ergonomia_situacoes")
+}
+
+/// Resposta a um requisito da NR-17 numa situação ("17.6.6, alínea a").
+model SstErgonomiaVerificacao {
+  id         String               @id @default(cuid())
+  situacaoId String
+  situacao   SstErgonomiaSituacao @relation(fields: [situacaoId], references: [id], onDelete: Cascade)
+
+  /// chave do catálogo em src/modules/sst/ergonomia/catalogo.ts
+  item       String
+  resultado  ResultadoVerificacaoSst @default(NAO_AVALIADO)
+  observacao String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([situacaoId, item])
+  @@index([situacaoId])
+  @@map("sst_ergonomia_verificacoes")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SST — PCA: Programa de Conservação Auditiva (NR-07, Anexo II; NR-15, Anexo 1)
+// ═══════════════════════════════════════════════════════════════════════════
+// O programa diz quem entra (quem está acima do nível de ação para ruído, no
+// inventário do PGR) e o audiograma de cada trabalhador mostra se a audição
+// se mantém. Os limiares ficam em JSON porque são 14 a 24 números por
+// exame, sempre lidos e escritos juntos; a classificação (normal, sugestivo
+// de PAINPSE, desencadeamento, agravamento) é calculada na leitura, a partir
+// deles, e nunca guardada: se o critério do Anexo mudar, o histórico não fica
+// com conclusão velha.
+//
+// Dado de saúde: o audiograma só é lido pelo servidor da aplicação.
+//
+// Migration: prisma/migrations_preparadas/20261206h_sst_pca
+// ═══════════════════════════════════════════════════════════════════════════
+
+model SstPca {
+  id String @id @default(cuid())
+
+  /// "PCA-2026-0001": sequencial por ano
+  codigo           String @unique
+  numeroSequencial Int
+  anoReferencia    Int
+  revisao          Int    @default(0)
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  /// PGR de onde sai a população exposta (grupos com ruído acima do nível de ação)
+  pgrId String?
+  pgr   SstPgr? @relation(fields: [pgrId], references: [id], onDelete: SetNull)
+
+  estabelecimento String
+
+  responsavelId String?
+  responsavel   Usuario? @relation("responsavelPca", fields: [responsavelId], references: [id])
+
+  /// Quem coordena a parte médico-audiológica: nome e registro no conselho.
+  coordenadorNome     String?
+  coordenadorRegistro String?
+
+  status StatusPgr @default(RASCUNHO)
+
+  dataElaboracao DateTime?
+  /// revisão do programa: a data é escolhida por quem elabora
+  reavaliarAte   DateTime?
+
+  objetivo         String?
+  /// medidas de controle coletivas do ruído, em ordem de prioridade
+  medidasColetivas String?
+  protetorAuditivo String?
+  treinamento      String?
+  /// como se acompanha se o programa funciona (o que se mede e com que frequência)
+  eficacia         String?
+  observacoes      String?
+
+  audiometrias SstAudiometria[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([anoReferencia, numeroSequencial])
+  @@index([empresaId])
+  @@index([pgrId])
+  @@index([status])
+  @@map("sst_pcas")
+}
+
+model SstAudiometria {
+  id String @id @default(cuid())
+
+  trabalhadorId String
+  trabalhador   SstTrabalhador @relation(fields: [trabalhadorId], references: [id], onDelete: Cascade)
+
+  pcaId String?
+  pca   SstPca? @relation(fields: [pcaId], references: [id], onDelete: SetNull)
+
+  /// exame que o S-2220 enxerga (código 0281); criado e mantido junto
+  exameRealizadoId String?            @unique
+  exameRealizado   SstExameRealizado? @relation(fields: [exameRealizadoId], references: [id], onDelete: SetNull)
+
+  dataExame DateTime
+  natureza  TipoExameSst
+  /// referência (inicial) ou sequencial: ordExame do S-2220
+  ordem     OrdemExameSst
+
+  /// itens 3.4 e 3.5 "c"
+  repousoHoras         Int?
+  /// itens 3.1 e 3.1.1: cabina ou ambiente conforme a ISO 8253-1
+  cabinaConforme       Boolean?
+  audiometroFabricante String?
+  audiometroModelo     String?
+  /// item 3.2: aferição acústica anual
+  afericaoAcusticaEm   DateTime?
+  profissionalNome     String?
+  profissionalRegistro String?
+
+  /// { aerea: { OD: { "500": 15, ... }, OE: {...} }, ossea: { OD: {...}, OE: {...} } }
+  limiares                 Json
+  /// item 3.6.1: avaliação do profissional que dispensa a via óssea
+  justificativaSemViaOssea String?
+
+  /// conclusão do médico (texto livre; o sistema só propõe a leitura)
+  conclusaoMedica String?
+  observacoes     String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([trabalhadorId, dataExame])
+  @@index([pcaId])
+  @@map("sst_audiometrias")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SST — EPI: cadastro e registro de fornecimento (NR-06, redação da Portaria
+// MTP 2.175/2022)
+// ═══════════════════════════════════════════════════════════════════════════
+// O item 6.5.1 "d" manda registrar o fornecimento de EPI ao empregado, em
+// livro, ficha ou sistema eletrônico, e o 6.5.1.1 exige que o sistema
+// eletrônico extraia relatório. A ficha precisa continuar verdadeira anos
+// depois: por isso a entrega guarda o CA e a validade do CA como eram NO DIA
+// da entrega, e não aponta só para o cadastro, que pode ser corrigido.
+//
+// Dado pessoal: o fornecimento é registro do trabalhador; só o servidor da
+// aplicação lê estas tabelas.
+//
+// Migration: prisma/migrations_preparadas/20261206i_sst_epi
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Categorias do Anexo I da NR-06 (A a I).
+enum CategoriaEpiSst {
+  CABECA
+  OLHOS_FACE
+  AUDITIVA
+  RESPIRATORIA
+  TRONCO
+  MEMBROS_SUPERIORES
+  MEMBROS_INFERIORES
+  CORPO_INTEIRO
+  QUEDAS
+}
+
+enum MotivoEntregaEpiSst {
+  PRIMEIRO_FORNECIMENTO
+  TROCA_PERIODICA
+  /// 6.5.1 "g": substituir imediatamente quando danificado ou extraviado
+  SUBSTITUICAO_DANIFICADO
+  SUBSTITUICAO_EXTRAVIADO
+  MUDANCA_DE_FUNCAO
+  COMPLEMENTO
+}
+
+/// 6.5.1 "d": livro, ficha, sistema eletrônico, inclusive biométrico.
+enum FormaConfirmacaoEpiSst {
+  ASSINATURA_NA_FICHA
+  ASSINATURA_ELETRONICA
+  BIOMETRIA
+}
+
+model SstEpi {
+  id String @id @default(cuid())
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id])
+
+  descricao String
+  categoria CategoriaEpiSst
+
+  /// 6.4.1: só se utiliza EPI com a indicação do CA
+  certificadoAprovacao String
+  /// validade do CA, como consta na base do órgão nacional; digitada por quem cadastra
+  caValidade           DateTime?
+  fabricante           String?
+  modelo               String?
+
+  /// 6.5.1.2: descartável e creme protetor podem ter o registro de entrega
+  /// inviável; a organização garante a disponibilização no local.
+  descartavel            Boolean @default(false)
+  /// de quantos em quantos dias o EPI é trocado. A NR-06 não fixa número:
+  /// vem do manual do fabricante e da avaliação da organização (6.5.1.3).
+  periodicidadeTrocaDias Int?
+  /// 6.7.2.1: treinamento quando as características do EPI o requeiram
+  exigeTreinamento       Boolean @default(false)
+
+  ativo       Boolean @default(true)
+  observacoes String?
+
+  entregas SstEpiEntrega[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([empresaId, certificadoAprovacao])
+  @@index([empresaId])
+  @@index([categoria])
+  @@map("sst_epis")
+}
+
+model SstEpiEntrega {
+  id String @id @default(cuid())
+
+  trabalhadorId String
+  trabalhador   SstTrabalhador @relation(fields: [trabalhadorId], references: [id], onDelete: Cascade)
+
+  epiId String
+  epi   SstEpi @relation(fields: [epiId], references: [id])
+
+  dataEntrega DateTime
+  quantidade  Int                 @default(1)
+  motivo      MotivoEntregaEpiSst
+
+  /// CA e validade do CA no dia da entrega (a ficha não muda se o cadastro mudar)
+  caNaEntrega         String
+  caValidadeNaEntrega DateTime?
+
+  lote            String?
+  tamanho         String?
+  /// 6.9.2.1.1: o fornecimento observa o prazo de validade informado pelo fabricante
+  validadeProduto DateTime?
+
+  /// 6.7.2: informações dadas ao empregado no fornecimento
+  informacoesRepassadas Boolean @default(false)
+  /// 6.7.2.1: treinamento realizado, quando exigido pelo EPI
+  treinamentoRealizado  Boolean @default(false)
+
+  formaConfirmacao FormaConfirmacaoEpiSst?
+  confirmadoEm     DateTime?
+
+  devolvidoEm DateTime?
+  observacoes String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([trabalhadorId, dataEntrega])
+  @@index([epiId])
+  @@map("sst_epi_entregas")
+}
+
+/// Capacitação por trabalhador (NR-01, item 1.7). O programa de treinamento do
+/// PGR (SstTreinamento) diz o que cada grupo precisa ter feito; este registro
+/// diz o que cada trabalhador de fato fez, com os dados que o certificado do
+/// item 1.7.1.1 exige.
+enum TipoTreinamentoSst {
+  INICIAL
+  PERIODICO
+  EVENTUAL
+}
+
+/// Item 1.7.1.2.3: os três casos do treinamento eventual.
+enum MotivoEventualSst {
+  MUDANCA_DE_PROCESSO
+  ACIDENTE_GRAVE_OU_FATAL
+  RETORNO_DE_AFASTAMENTO
+}
+
+/// Item 1.7.9: ensino a distância ou semipresencial exige o Anexo II da NR-01.
+enum ModalidadeTreinamentoSst {
+  PRESENCIAL
+  SEMIPRESENCIAL
+  A_DISTANCIA
+}
+
+model SstTreinamentoRealizado {
+  id String @id @default(cuid())
+
+  trabalhadorId String
+  trabalhador   SstTrabalhador @relation(fields: [trabalhadorId], references: [id], onDelete: Cascade)
+
+  /// item do programa do PGR que este treinamento cumpre; nulo = treinamento avulso
+  treinamentoId String?
+  treinamento   SstTreinamento? @relation(fields: [treinamentoId], references: [id], onDelete: SetNull)
+
+  titulo String
+  /// norma que exige, ex.: "NR-35"
+  norma  String?
+
+  tipo           TipoTreinamentoSst
+  /// só para EVENTUAL
+  motivoEventual MotivoEventualSst?
+  modalidade     ModalidadeTreinamentoSst?
+
+  dataRealizacao DateTime
+  cargaHoraria   Int?
+  local          String?
+
+  /// periodicidade em meses que valia no registro: vem da norma ou do programa;
+  /// nulo = sem reciclagem periódica. É cópia, para o histórico não mudar
+  /// quando o programa mudar.
+  periodicidadeMeses Int?
+
+  conteudoProgramatico   String?
+  instrutorNome          String?
+  instrutorQualificacao  String?
+  responsavelTecnicoNome String?
+
+  /// aproveitamento (1.7.6 e 1.7.7): conteúdo e data do treinamento
+  /// aproveitado ou convalidado. A validade passa a contar da data mais
+  /// antiga (1.7.6.1.1 e 1.7.8.1).
+  aproveitamentoConteudo String?
+  aproveitamentoData     DateTime?
+
+  /// certificado (1.7.1.1 e 1.7.3)
+  assinadoPeloTrabalhador Boolean @default(false)
+  assinadoPeloResponsavel Boolean @default(false)
+  entregueAoTrabalhador   Boolean @default(false)
+  copiaArquivada          Boolean @default(false)
+
+  observacoes String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([trabalhadorId, dataRealizacao])
+  @@index([treinamentoId])
+  @@map("sst_treinamentos_realizados")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SST — EPC E INSPEÇÕES (NR-01, itens 1.5.5.1 e 1.5.5.3)
+// ═══════════════════════════════════════════════════════════════════════════
+// Medida de proteção coletiva tem prioridade sobre EPI (1.5.5.1.2); sua
+// implantação e os ajustes são registrados (1.5.5.3.1), os trabalhadores são
+// informados dos procedimentos e limitações (1.5.5.1.3), e o desempenho é
+// acompanhado de forma planejada, com inspeções dos locais e equipamentos
+// (1.5.5.3.2). Medida ineficaz deve ser corrigida (1.5.5.3.2.1).
+//
+// Migration: prisma/migrations_preparadas/20261206k_sst_epc_inspecoes
+// ═══════════════════════════════════════════════════════════════════════════
+
+enum TipoVerificacaoEpcSst {
+  INSPECAO
+  MANUTENCAO_PREVENTIVA
+  MANUTENCAO_CORRETIVA
+  AJUSTE
+}
+
+/// Resultado de uma verificação de EPC ou de um item de inspeção.
+enum ResultadoInspecaoSst {
+  CONFORME
+  NAO_CONFORME
+  NAO_APLICAVEL
+}
+
+model SstEpc {
+  id String @id @default(cuid())
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id], onDelete: Cascade)
+
+  /// PGR, grupo e risco a que a medida se liga; todos opcionais
+  pgrId   String?
+  pgr     SstPgr?   @relation(fields: [pgrId], references: [id], onDelete: SetNull)
+  gheId   String?
+  ghe     SstGhe?   @relation(fields: [gheId], references: [id], onDelete: SetNull)
+  riscoId String?
+  risco   SstRisco? @relation(fields: [riscoId], references: [id], onDelete: SetNull)
+
+  descricao   String
+  localizacao String?
+
+  implantadoEm                 DateTime?
+  /// de quantos em quantos dias a medida é verificada; é decisão da
+  /// organização (a NR-01 manda acompanhar "de forma planejada", sem prazo).
+  /// Nulo = acompanhamento não planejado, o que o sistema mostra como pendência.
+  periodicidadeVerificacaoDias Int?
+
+  /// 1.5.5.1.3
+  trabalhadoresInformados   Boolean   @default(false)
+  trabalhadoresInformadosEm DateTime?
+
+  ativo       Boolean @default(true)
+  observacoes String?
+
+  verificacoes SstEpcVerificacao[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([empresaId])
+  @@index([pgrId])
+  @@index([gheId])
+  @@index([riscoId])
+  @@map("sst_epcs")
+}
+
+model SstEpcVerificacao {
+  id    String @id @default(cuid())
+  epcId String
+  epc   SstEpc @relation(fields: [epcId], references: [id], onDelete: Cascade)
+
+  data        DateTime
+  tipo        TipoVerificacaoEpcSst
+  resultado   ResultadoInspecaoSst
+  responsavel String?
+  descricao   String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([epcId, data])
+  @@map("sst_epc_verificacoes")
+}
+
+model SstInspecao {
+  id String @id @default(cuid())
+
+  empresaId String
+  empresa   Empresa @relation(fields: [empresaId], references: [id], onDelete: Cascade)
+
+  /// o PGR é necessário para levar uma não conformidade ao plano de ação
+  pgrId String?
+  pgr   SstPgr? @relation(fields: [pgrId], references: [id], onDelete: SetNull)
+  gheId String?
+  ghe   SstGhe? @relation(fields: [gheId], references: [id], onDelete: SetNull)
+
+  titulo       String
+  local        String?
+  dataInspecao DateTime
+  responsavel  String?
+  observacoes  String?
+
+  itens SstInspecaoItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([empresaId, dataInspecao])
+  @@index([pgrId])
+  @@index([gheId])
+  @@map("sst_inspecoes")
+}
+
+model SstInspecaoItem {
+  id         String      @id @default(cuid())
+  inspecaoId String
+  inspecao   SstInspecao @relation(fields: [inspecaoId], references: [id], onDelete: Cascade)
+
+  ordem      Int
+  descricao  String
+  resultado  ResultadoInspecaoSst
+  observacao String?
+
+  /// ação criada no plano de ação a partir deste item (se foi levada)
+  acaoId String?
+  acao   SstAcao? @relation(fields: [acaoId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([inspecaoId, ordem])
+  @@index([acaoId])
+  @@map("sst_inspecao_itens")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// CAT — Comunicação de Acidente de Trabalho (eSocial S-2210)
+// ═══════════════════════════════════════════════════════════════════════════
+// Um registro por comunicação: a inicial, a reabertura (agravamento) e a de
+// óbito são três CATs, ligadas pela de origem. O número oficial da CAT é o
+// recibo do evento S-2210 aceito (MOS, item 2.1), por isso ele não é campo
+// daqui: fica no evento. Os códigos seguem o leiaute S-1.3 (NT 08/2026).
+//
+// DADO DE SAÚDE (CID, lesão): só chega à tela pelo servidor da aplicação, e
+// a tabela nasce com RLS ligada e sem política, como as outras do módulo.
+//
+// Migration: prisma/migrations_preparadas/20261206l_sst_cat
+// ═══════════════════════════════════════════════════════════════════════════
+
+model SstCat {
+  id String @id @default(cuid())
+
+  trabalhadorId String
+  trabalhador   SstTrabalhador @relation(fields: [trabalhadorId], references: [id], onDelete: Cascade)
+
+  /// tpCat: 1 inicial, 2 reabertura, 3 comunicação de óbito
+  tipoCat     Int      @default(1)
+  /// CAT de origem (reabertura e óbito): o recibo dela vai em {nrRecCatOrig}
+  catOrigemId String?
+  catOrigem   SstCat?  @relation("catOrigem", fields: [catOrigemId], references: [id], onDelete: SetNull)
+  derivadas   SstCat[] @relation("catOrigem")
+
+  /// tpAcid: 1 típico, 2 doença, 3 trajeto
+  tipoAcidente          Int
+  /// dtAcid; na doença, a do diagnóstico ou do início da incapacidade, a que vier primeiro
+  dataAcidente          DateTime
+  /// hrAcid, HHMM
+  horaAcidente          String?
+  /// hrsTrabAntesAcid, HHMM
+  horasTrabalhadasAntes String?
+
+  /// indCatObito / dtObito
+  obito     Boolean   @default(false)
+  dataObito DateTime?
+
+  /// indComunPolicia
+  comunicouPolicia    Boolean   @default(false)
+  /// codSitGeradora (Tabela 15)
+  situacaoGeradora    String?
+  /// iniciatCAT: 1 empregador, 2 ordem judicial, 3 órgão fiscalizador
+  iniciativa          Int       @default(1)
+  /// obsCAT
+  observacao          String?
+  /// ultDiaTrab e houveAfast, exigidos para acidente a partir de 2023-01-16
+  ultimoDiaTrabalhado DateTime?
+  houveAfastamento    Boolean?
+
+  // ── localAcidente ──
+  /// tpLocal: 1 estabelecimento do empregador, 2 exterior, 3 de terceiros, 4 via pública, 5 área rural, 6 embarcação, 9 outros
+  tipoLocal          Int?
+  descricaoLocal     String?
+  tipoLogradouro     String?
+  logradouro         String?
+  numeroLogradouro   String?
+  complementoLocal   String?
+  bairro             String?
+  cep                String?
+  codigoMunicipio    String?
+  uf                 String?
+  pais               String?
+  codigoPostal       String?
+  /// ideLocalAcid: 1 CNPJ, 3 CAEPF, 4 CNO
+  localTipoInscricao Int?
+  localInscricao     String?
+
+  // ── parteAtingida e agenteCausador ──
+  /// codParteAting (Tabela 13)
+  parteAtingida  String?
+  /// lateralidade: 0 não aplicável, 1 esquerda, 2 direita, 3 ambas
+  lateralidade   Int?
+  /// codAgntCausador (Tabela 14 ou 15)
+  agenteCausador String?
+
+  // ── atestado médico ──
+  dataAtendimento     DateTime?
+  horaAtendimento     String?
+  internacao          Boolean?
+  /// durTrat: dias de tratamento provável; 0 em caso de óbito
+  duracaoTratamento   Int?
+  /// indAfast
+  afastamento         Boolean?
+  /// dscLesao (Tabela 17)
+  naturezaLesao       String?
+  complementoLesao    String?
+  diagnosticoProvavel String?
+  /// codCID
+  cid                 String?
+  observacaoMedica    String?
+  emitenteNome        String?
+  /// ideOC: 1 CRM, 2 CRO, 3 RMS
+  emitenteOrgao       Int?
+  emitenteRegistro    String?
+  emitenteUf          String?
+
+  eventos SstEventoEsocial[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([trabalhadorId, dataAcidente])
+  @@index([catOrigemId])
+  @@map("sst_cats")
+}
